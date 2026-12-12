@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+
+import requests
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEXT_DIR = ROOT / "work" / "cache" / "restructuring_text"
+SITE_DATA = Path(os.environ.get("SITE_DATA_DIR", ROOT / "outputs" / "restructuring-site" / "data"))
+
+ZHIPU_API_KEY = os.environ.get("ZHIPU_API_KEY", "").strip()
+ZHIPU_API_BASE = os.environ.get("ZHIPU_API_BASE", "https://open.bigmodel.cn/api/paas/v4/chat/completions").strip()
+ZHIPU_PRIMARY_MODEL = os.environ.get("ZHIPU_MODEL", "glm-4-plus").strip()
+FALLBACK_MODELS = [m for m in [ZHIPU_PRIMARY_MODEL, "glm-4-air", "glm-4.7-flash"] if m]
+
+
+def load_json(path: Path, default: dict) -> dict:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def read_pdf_excerpt(item: dict, max_chars: int = 900) -> str:
+    timeline = item.get("timeline") or []
+    if not timeline:
+        return ""
+    latest_aid = str(timeline[-1].get("announcement_id") or "")
+    if not latest_aid:
+        return ""
+    p = TEXT_DIR / f"{latest_aid}.txt"
+    if not p.exists():
+        return ""
+    text = re.sub(r"\s+", " ", p.read_text(encoding="utf-8", errors="ignore")).strip()
+    return text[:max_chars]
+
+
+def call_zhipu(prompt: str) -> tuple[dict | None, str, dict, str]:
+    """Call Zhipu GLM with model fallback chain. Returns (parsed_json, model_used, usage, error_msg)."""
+    if not ZHIPU_API_KEY:
+        return None, "none", {}, "ZHIPU_API_KEY 未配置"
+
+    headers = {"Authorization": f"Bearer {ZHIPU_API_KEY}", "Content-Type": "application/json"}
+    last_err = ""
+    seen = []
+    for model in FALLBACK_MODELS:
+        if model in seen:
+            continue
+        seen.append(model)
+        for attempt in range(2):
+            try:
+                resp = requests.post(
+                    ZHIPU_API_BASE,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": (
+                                    "你是中国A股破产重整特殊机会公募专户（1000万级纯二级组合）的首席投研与风控官。"
+                                    "你必须严格基于提供的公告与行情数据输出客观研判：不喊买卖、不承诺收益，每只标的必须同时给出"
+                                    "看多催化逻辑（bull_case）和打脸/否决红线（bear_veto）。严格返回合法JSON，不要输出markdown代码块。"
+                                ),
+                            },
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 1800,
+                    },
+                    timeout=60,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    content = data["choices"][0]["message"]["content"].strip()
+                    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S).strip()
+                    parsed = json.loads(content)
+                    return parsed, model, data.get("usage") or {}, ""
+                err_text = resp.text[:220]
+                last_err = f"{model} HTTP {resp.status_code}: {err_text}"
+                if '"1305"' in err_text and attempt == 0:
+                    time.sleep(3)
+                    continue
+                break
+            except Exception as exc:
+                last_err = f"{model}: {type(exc).__name__}: {exc}"[:220]
+                break
+    return None, "deterministic-fallback", {}, last_err
+
+
+def build_deterministic_brief(live: dict, candidates: list[dict], err_msg: str) -> dict:
+    summary = live.get("summary") or {}
+    core = [x for x in candidates if x["action_code"] == "BUILD_CORE"]
+    veto = [x for x in candidates if x["action_code"] == "HARD_VETO"]
+    harvest = [x for x in candidates if x["action_code"] == "HARVEST_EXIT"]
+
+    reviews = []
+    for item in candidates[:10]:
+        px = item.get("price") or {}
+        raw_px = px.get("raw_close")
+        adv_w = (px.get("adv20_rmb") or 0) / 1e4
+        ret20 = px.get("ret20")
+        ac = item["action_code"]
+        verdict = "优先关注" if ac == "BUILD_CORE" else "折价试探" if ac == "PROBE_HALF" else "逢高兑现" if ac == "HARVEST_EXIT" else "严格回避"
+        bull = (
+            f"处于{item['stage_label']}黄金窗口，现价¥{raw_px:.2f}位于深度折价安全带，近20日均额{adv_w:,.0f}万满足1000万专户单票100万平滑承接。"
+            if ac in {"BUILD_CORE", "PROBE_HALF"} and raw_px
+            else f"已推进至{item['stage_label']}阶段，前期事件重估已逐步兑现。"
+        )
+        bear = (
+            f"硬否决触发：{'；'.join(item.get('hard_vetoes') or ['程序风险'])}。"
+            if ac == "HARD_VETO"
+            else f"若原始股价跌破¥1.15面值红线、法院不予受理/投资人退出，或20日涨幅过热（当前{ret20*100:+.1f}%），则逻辑证伪。"
+            if ret20 is not None
+            else "若法院裁定不予受理、投资人退出或原始股价跌破¥1.15面值红线，则逻辑证伪。"
+        )
+        reviews.append({
+            "ts_code": item["ts_code"],
+            "name": item["name"],
+            "stage_label": item["stage_label"],
+            "ai_verdict": verdict,
+            "confidence": min(92, max(45, int(item.get("sma_score", 60)))),
+            "bull_case": bull,
+            "bear_veto": bear,
+        })
+
+    return {
+        "committee_headline": f"今日跟踪 {summary.get('total_tracked', 0)} 家重整标的：{summary.get('BUILD_CORE', 0)} 只核心建仓、{summary.get('PROBE_HALF', 0)} 只折价试探、{summary.get('HARD_VETO', 0)} 只硬否决排雷。",
+        "market_regime": "纯二级专户严守1.30–2.50元极度折价满配与表决前兑现纪律；当前模拟组合满配10只分散标的，重点盯防面值红线与程序失败裁定。",
+        "top_focus": [f"{x['name']}({x['ts_code']} · {x['stage_label']})" for x in core[:3]],
+        "urgent_risks": [f"{x['name']}({x['ts_code']} · {x['stage_label']})" for x in veto[:3]] or [f"{x['name']}进入兑现期" for x in harvest[:2]],
+        "stock_reviews": reviews,
+        "fallback_note": err_msg,
+    }
+
+
+def main() -> None:
+    live = load_json(SITE_DATA / "sma_live_tracker.json", {})
+    universe = live.get("universe") or []
+    if not universe:
+        raise RuntimeError("sma_live_tracker.json is empty")
+
+    # Pick top 6 BUILD_CORE + 2 PROBE_HALF + 2 HARD_VETO/HARVEST_EXIT for deep AI review
+    selected = (
+        [x for x in universe if x["action_code"] == "BUILD_CORE"][:6]
+        + [x for x in universe if x["action_code"] == "PROBE_HALF"][:2]
+        + [x for x in universe if x["action_code"] == "HARD_VETO"][:2]
+    )
+    compact_inputs = []
+    for item in selected:
+        px = item.get("price") or {}
+        compact_inputs.append({
+            "ts_code": item["ts_code"],
+            "name": item["name"],
+            "stage": item["stage_label"],
+            "action": item["action_label"],
+            "raw_close": px.get("raw_close"),
+            "adv20_wan": round((px.get("adv20_rmb") or 0) / 1e4, 0),
+            "ret20_pct": round((px.get("ret20") or 0) * 100, 1) if px.get("ret20") is not None else None,
+            "latest_title": item.get("latest_title", ""),
+            "pdf_excerpt": read_pdf_excerpt(item, 450),
+        })
+
+    prompt = (
+        "请基于以下今日A股破产重整专户重点标的（含最新公告PDF正文节选与流动性数据），生成一份JSON格式的《投委会每日研判》：\n"
+        f"汇总统计：{json.dumps(live.get('summary', {}), ensure_ascii=False)}\n"
+        f"重点标的：{json.dumps(compact_inputs, ensure_ascii=False)}\n\n"
+        "请严格输出如下JSON结构（键名完全一致）：\n"
+        '{"committee_headline":"一句40字内今日总览","market_regime":"60字内组合仓位与风控节奏判断",'
+        '"top_focus":["标的名称与核心理由1","标的名称与核心理由2","标的名称与核心理由3"],'
+        '"urgent_risks":["风险标的与具体雷点1","风险标的与具体雷点2"],'
+        '"stock_reviews":[{"ts_code":"代码","name":"名称","stage_label":"阶段","ai_verdict":"优先关注|折价试探|逢高兑现|严格回避","confidence":75,"bull_case":"40字内看多催化逻辑","bear_veto":"40字内打脸与硬否决红线"}]}'
+    )
+
+    parsed, model_used, usage, err_msg = call_zhipu(prompt)
+    if parsed and isinstance(parsed, dict) and "stock_reviews" in parsed:
+        status = "active"
+        brief = parsed
+    else:
+        status = "fallback"
+        brief = build_deterministic_brief(live, selected, err_msg)
+
+    payload = {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "provider": "Zhipu GLM",
+        "model": model_used,
+        "status": status,
+        "usage": usage,
+        "error": err_msg if status != "active" else "",
+        **brief,
+    }
+
+    SITE_DATA.mkdir(parents=True, exist_ok=True)
+    out_path = SITE_DATA / "zhipu_ai_brief.json"
+    tmp = out_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    os.replace(tmp, out_path)
+    print(json.dumps({
+        "status": status,
+        "model": model_used,
+        "reviews": len(payload.get("stock_reviews", [])),
+        "error": payload["error"][:160],
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

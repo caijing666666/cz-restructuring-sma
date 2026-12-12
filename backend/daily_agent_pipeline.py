@@ -130,6 +130,8 @@ def main() -> None:
     validate_result(steps[-1], "position_protocol.json", lambda x: len(x.get("projects", [])) > 0 and x.get("mode") == "human-approved-research-protocol", "position protocol unavailable")
     steps.append(run_step("sma_live_tracker", [PYTHON, str(WORK / "sma_live_tracker.py")], 60))
     validate_result(steps[-1], "sma_live_tracker.json", lambda x: "summary" in x and "paper_portfolio" in x, "sma live tracker unavailable")
+    steps.append(run_step("zhipu_sma_analyst", [PYTHON, str(WORK / "zhipu_sma_analyst.py")], 120))
+    validate_result(steps[-1], "zhipu_ai_brief.json", lambda x: "stock_reviews" in x, "zhipu analyst unavailable")
     if period in {"morning", "manual"}:
         steps.append(run_step("sma_portfolio_backtest", [PYTHON, str(WORK / "sma_portfolio_backtest.py")], 180))
         validate_result(steps[-1], "sma_backtest.json", lambda x: "strategies" in x and "sma_core" in x["strategies"], "sma backtest unavailable")
@@ -146,7 +148,7 @@ def main() -> None:
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "period": period,
         "status": "healthy" if all(x["status"] in {"ok", "skipped"} for x in steps) else "degraded",
         "duration_seconds": round((datetime.now() - started).total_seconds(), 2), "steps": steps,
-        "data_freshness": {name: json_timestamp(name) for name in ["intelligence.json", "restructuring_terms.json", "research_store_summary.json", "review_queue.json", "ai_decision.json", "timing_signals.json", "position_protocol.json", "sma_live_tracker.json", "sma_backtest.json", "learning_summary.json", "daily_review.json"]},
+        "data_freshness": {name: json_timestamp(name) for name in ["intelligence.json", "restructuring_terms.json", "research_store_summary.json", "review_queue.json", "ai_decision.json", "timing_signals.json", "position_protocol.json", "sma_live_tracker.json", "sma_backtest.json", "zhipu_ai_brief.json", "learning_summary.json", "daily_review.json"]},
     }
     atomic_health(health)
     if period in MAIL_TIMES:

@@ -9,6 +9,7 @@
     backtest: null,
     live: null,
     stageBt: null,
+    aiBrief: null,
     activeStrategy: "sma_bond_plus",
     blotterFilter: "ALL",
     searchQuery: "",
@@ -198,6 +199,35 @@
         </div>
       `;
     }).join("");
+  }
+
+  function renderAiBrief() {
+    const ai = state.aiBrief;
+    if (!ai) return;
+    const active = ai.status === "active";
+    const pill = document.getElementById("aiStatusPill");
+    if (pill) {
+      pill.innerHTML = `<span class="pulse-dot" style="background:${active ? "#059669" : "#d97706"}"></span><span>${active ? "智谱 GLM 实时运行中" : "规则复核兜底（待智谱充值/恢复）"} · ${esc(ai.model || "--")}</span>`;
+    }
+    document.getElementById("aiHeadline").textContent = ai.committee_headline || "--";
+    document.getElementById("aiRegime").textContent = ai.market_regime || "";
+    document.getElementById("aiMeta").textContent = `更新于 ${ai.generated_at || "--"}${ai.usage?.total_tokens ? " · Token " + ai.usage.total_tokens : ""}`;
+    const reviews = ai.stock_reviews || [];
+    const wrap = document.getElementById("aiReviewsGrid");
+    wrap.innerHTML = reviews.map(r => {
+      const cls = r.ai_verdict === "优先关注" ? "tag-green" : r.ai_verdict === "折价试探" ? "tag-blue" : r.ai_verdict === "逢高兑现" ? "tag-amber" : "tag-red";
+      return `
+        <article class="blotter-card" data-code="${esc(r.ts_code)}">
+          <div class="blotter-top">
+            <div class="blotter-title"><strong>${esc(r.name)}</strong><small>${esc(r.ts_code)} · ${esc(r.stage_label)}</small></div>
+            <span class="tag ${cls}">${esc(r.ai_verdict)} (${r.confidence ?? "--"}%)</span>
+          </div>
+          <p style="margin:6px 0;font-size:12.5px"><strong style="color:#059669">看多催化：</strong>${esc(r.bull_case)}</p>
+          <p style="margin:6px 0 0;font-size:12.5px"><strong style="color:#dc2626">打脸红线：</strong>${esc(r.bear_veto)}</p>
+        </article>
+      `;
+    }).join("");
+    wrap.querySelectorAll(".blotter-card").forEach(el => el.addEventListener("click", () => openModal(el.dataset.code)));
   }
 
   function renderPaperLedger() {
@@ -402,18 +432,21 @@
 
   async function boot() {
     bindEvents();
-    const [bt, live, stageBt] = await Promise.all([
+    const [bt, live, stageBt, aiBrief] = await Promise.all([
       fetchJson("./data/sma_backtest.json"),
       fetchJson("./data/sma_live_tracker.json"),
       fetchJson("./data/stage_backtest_v3.json").catch(() => null),
+      fetchJson("./data/zhipu_ai_brief.json").catch(() => null),
     ]);
     state.backtest = bt;
     state.live = live;
     state.stageBt = stageBt;
+    state.aiBrief = aiBrief;
     renderHero();
     renderFiveYearPlaybook();
     renderBacktestCharts();
     renderStageEventStudy();
+    renderAiBrief();
     renderPaperLedger();
     renderBlotter();
     renderCatalysts();
