@@ -6,7 +6,7 @@
   <meta name="description" content="A股破产重整特殊机会专户投研与交易平台 · 1000万+公募专户级组合回测、容量压力测试、未来催化跟踪与实盘指令系统">
   <title>重整专户投研交易平台 · cz.becoming.fund</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/styles.css?v=20261212">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261212c">
 </head>
 <body>
   <header class="topbar">
@@ -20,6 +20,7 @@
       </div>
       <nav class="main-nav" aria-label="主导航">
         <a href="#overview" class="nav-link active">专户总览</a>
+        <a href="#playbook" class="nav-link">5年规律与避坑</a>
         <a href="#backtest" class="nav-link">组合回测</a>
         <a href="#live" class="nav-link">实盘指令</a>
         <a href="#catalysts" class="nav-link">催化日历</a>
@@ -92,6 +93,109 @@
         <div class="insight-item">
           <span class="tag tag-blue">1000万+ 专户结构</span>
           <p><strong>固收打底 + 重整事件增强</strong>：因严格排雷后日均权益仓位约 21%，将约 79% 闲置资金配置高等级短久期信用债/逆回购，可兼顾机构级低回撤、高容量与稳健复利。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1.5 FIVE-YEAR EMPIRICAL PLAYBOOK & PITFALLS (2021-2026) -->
+    <section id="playbook" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">5-YEAR EMPIRICAL PLAYBOOK · 2021–2026 PURE SECONDARY</span>
+          <h2>近 5 年实战规律与避坑图谱（从公告苗头到摘帽/退市）</h2>
+        </div>
+        <span class="muted" id="fiveYearMeta">基于 2021–2026 全市场真实 A 股重整样本（含全部已退市标的）</span>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>做哪一段？阶段转换真实收益（黄金段 vs 利好出尽坑）</h3>
+            <span class="muted">纯二级 T+1 开盘撮合</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="transitionTable">
+              <thead>
+                <tr>
+                  <th>持仓阶段（A 公告 → B 公告）</th>
+                  <th class="num">样本</th>
+                  <th class="num">均值</th>
+                  <th class="num">中位</th>
+                  <th class="num">胜率</th>
+                  <th class="num">平均耗时</th>
+                  <th>结论</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>哪个价格有机会、哪个是大坑？（03/04/05 股价分层）</h3>
+            <span class="muted">面值雷区 71% 退市 · 高价股摊薄大坑</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="priceTierTable">
+              <thead>
+                <tr>
+                  <th>入场原始股价</th>
+                  <th class="num">样本</th>
+                  <th class="num">退市率</th>
+                  <th class="num">20日均值/胜率</th>
+                  <th class="num">60日均值/胜率</th>
+                  <th>策略定性</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>公告前 20 日涨跌择时（1.30–4.00 元安全带内）</h3>
+            <span class="muted">大跌错杀胜率 82% · 拒绝高位盲追</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="pullbackTable">
+              <thead>
+                <tr>
+                  <th>公告前 20 日涨跌区间</th>
+                  <th class="num">样本数</th>
+                  <th class="num">公告后 20 日均值</th>
+                  <th class="num">20 日胜率</th>
+                  <th class="num">公告后 60 日均值</th>
+                  <th class="num">60 日胜率</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>近 5 年真实标杆案例 vs 真实大坑教训（60 日收益）</h3>
+            <span class="muted">正反案例同屏，严守排雷纪律</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="casesTable">
+              <thead>
+                <tr>
+                  <th>类型</th>
+                  <th>标的 / 阶段</th>
+                  <th class="num">入场价</th>
+                  <th class="num">60日收益</th>
+                  <th>归因 / 风险点</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -366,7 +470,7 @@
     <div id="modalBody" class="modal-body"></div>
   </dialog>
 
-  <script src="./assets/charts.js?v=20261212"></script>
-  <script src="./assets/app.js?v=20261212"></script>
+  <script src="./assets/charts.js?v=20261212c"></script>
+  <script src="./assets/app.js?v=20261212c"></script>
 </body>
 </html>

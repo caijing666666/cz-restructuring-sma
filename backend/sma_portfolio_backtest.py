@@ -40,8 +40,10 @@ class StrategyConfig:
     max_positions: int = 10
     max_single_weight: float = 0.10        # 公募专户双十限制：单票 <= 10%
     min_raw_price: float = 1.30            # 面值退市安全垫
-    max_raw_price: float = 5.00            # 严防高价股转增摊薄陷阱（重整投资人定价通常在1.5-3.5元）
-    hard_raw_price_stop: float = 1.12      # 跌破1.12元强制触发面值退市止损
+    core_max_raw_price: float = 2.50       # 1.30-2.50元深度折价核心区（10%满配）
+    max_raw_price: float = 3.80            # 2.50-3.80元次优区（5%-7%试探），>3.80严防摊薄
+    use_tiered_sizing: bool = False        # 是否按股价折价与回调错杀分档配仓
+    hard_raw_price_stop: float = 1.15      # 跌破1.15元强制触发面值退市止损
     min_adv20_rmb: float = 15_000_000.0    # 近20日日均成交额 >= 1500万 RMB
     max_pre_runup_20d: float = 0.35        # 入场前20日涨幅不超过35%（不追高）
     max_participation_rate: float = 0.15   # 单日成交不超过当日成交额的15%
@@ -379,7 +381,16 @@ def simulate_portfolio(
                 pending_buys.pop(code, None)
                 continue
 
-            target_val = min(mtm_equity * cfg.max_single_weight, cash * 0.98)
+            slot_weight = cfg.max_single_weight
+            if cfg.use_tiered_sizing:
+                if raw_open <= cfg.core_max_raw_price or ret20_pre <= -0.10:
+                    slot_weight = cfg.max_single_weight           # 10% (100万) 深度折价或恐慌错杀满配
+                elif ret20_pre <= 0.05:
+                    slot_weight = cfg.max_single_weight * 0.70    # 7% (70万) 合理折价+温和回调
+                else:
+                    slot_weight = cfg.max_single_weight * 0.50    # 5% (50万) 合理折价试探仓
+
+            target_val = min(mtm_equity * slot_weight, cash * 0.98)
             day_amt = float(row["amount_rmb"])
             max_buy_val = day_amt * cfg.max_participation_rate
             order_val = min(target_val, max_buy_val)
@@ -544,6 +555,177 @@ def simulate_portfolio(
     }
 
 
+def build_five_year_study(events: pd.DataFrame, price_map: dict[str, pd.DataFrame], meta_by_code: dict[str, dict]) -> dict:
+    ev5 = events[events["ann_date"] >= "20210101"].copy()
+    rows = []
+    for code, grp in ev5.groupby("ts_code"):
+        if code not in price_map:
+            continue
+        df = price_map[code].reset_index(drop=True)
+        dates = df["trade_date"].to_numpy()
+        milestones = grp.sort_values("ann_date").drop_duplicates(subset=["stage"], keep="first")
+        is_delisted = meta_by_code.get(code, {}).get("list_status") == "D"
+        for _, ev in milestones.iterrows():
+            st = str(ev["stage"])
+            idx = int(np.searchsorted(dates, str(ev["ann_date"]), side="right"))
+            if idx >= len(df) - 2 or idx < 5:
+                continue
+            r0 = df.iloc[idx]
+            if bool(r0["limit_up_blocked"]):
+                continue
+            ep = float(r0["open"])
+            if ep <= 0:
+                continue
+            raw_p = float(r0["raw_open"])
+            ret20_pre = float(r0["ret20_pre"]) if pd.notna(r0["ret20_pre"]) else 0.0
+            rec = {
+                "ts_code": code,
+                "name": meta_by_code.get(code, {}).get("name", code),
+                "stage": st,
+                "stage_label": STAGE_LABELS.get(st, st),
+                "ann_date": str(ev["ann_date"]),
+                "entry_date": str(r0["trade_date"]),
+                "raw_p": raw_p,
+                "ret20_pre": ret20_pre,
+                "is_delisted": is_delisted,
+            }
+            for h in (20, 60, 90):
+                end_i = min(len(df) - 1, idx + h)
+                win = df.iloc[idx : end_i + 1]
+                rec[f"ret_{h}d"] = float(df.iloc[end_i]["close"]) / ep - 1.0
+                rec[f"max_{h}d"] = float(win["high"].max()) / ep - 1.0
+                rec[f"dd_{h}d"] = float(win["low"].min()) / ep - 1.0
+            rows.append(rec)
+
+    rdf = pd.DataFrame(rows)
+    # 1. Stage-to-stage transitions
+    transitions_spec = [
+        ("03_application", "04_pre_restructuring", "债权人申请 → 预重整", "黄金启动段"),
+        ("04_pre_restructuring", "05_investor", "预重整 → 投资人进展", "核心主升段"),
+        ("04_pre_restructuring", "06_court_acceptance", "预重整 → 法院正式受理", "最肥主升段"),
+        ("05_investor", "06_court_acceptance", "投资人进展 → 法院受理", "次核心主升段"),
+        ("08_plan_approval", "10_execution", "计划获批 → 执行完毕", "大坑：利好出尽"),
+        ("10_execution", "11_risk_removed", "执行完毕 → 摘星摘帽", "鸡肋：兑现回撤"),
+    ]
+    transitions = []
+    for s1, s2, label, verdict in transitions_spec:
+        t_rets, t_days = [], []
+        for code, grp in ev5.groupby("ts_code"):
+            if code not in price_map:
+                continue
+            g1 = grp[grp["stage"] == s1].sort_values("ann_date")
+            g2 = grp[grp["stage"] == s2].sort_values("ann_date")
+            if g1.empty or g2.empty:
+                continue
+            d1 = str(g1.iloc[0]["ann_date"])
+            g2_after = g2[g2["ann_date"] > d1]
+            if g2_after.empty:
+                continue
+            d2 = str(g2_after.iloc[0]["ann_date"])
+            df = price_map[code].reset_index(drop=True)
+            dates = df["trade_date"].to_numpy()
+            i1 = int(np.searchsorted(dates, d1, side="right"))
+            i2 = int(np.searchsorted(dates, d2, side="right"))
+            if i1 >= len(df) or i2 >= len(df) or i2 <= i1:
+                continue
+            ep, xp = float(df.iloc[i1]["open"]), float(df.iloc[i2]["open"])
+            if ep > 0:
+                t_rets.append(xp / ep - 1.0)
+                t_days.append(i2 - i1)
+        if t_rets:
+            arr = np.array(t_rets)
+            transitions.append({
+                "segment": label,
+                "verdict": verdict,
+                "is_trap": "坑" in verdict or "鸡肋" in verdict,
+                "n": int(len(arr)),
+                "mean_ret": clean_num(float(arr.mean())),
+                "median_ret": clean_num(float(np.median(arr))),
+                "win_rate": clean_num(float((arr > 0).mean())),
+                "avg_days": int(round(float(np.mean(t_days)))),
+            })
+
+    # 2. Price tier stratification on early stages (03/04/05)
+    early = rdf[rdf["stage"].isin(["03_application", "04_pre_restructuring", "05_investor"])].copy() if not rdf.empty else pd.DataFrame()
+    price_tiers = []
+    if not early.empty:
+        tier_defs = [
+            ("< 1.30 元", "面值退市雷区（严禁触碰）", True, early["raw_p"] < 1.30),
+            ("1.30 – 2.50 元", "极度折价黄金区（10%核心满配）", False, (early["raw_p"] >= 1.30) & (early["raw_p"] < 2.50)),
+            ("2.50 – 4.00 元", "合理折价精选区（5–7%回调参与）", False, (early["raw_p"] >= 2.50) & (early["raw_p"] < 4.00)),
+            ("4.00 – 6.00 元", "偏贵摊薄区（规避）", True, (early["raw_p"] >= 4.00) & (early["raw_p"] < 6.00)),
+            ("≥ 6.00 元", "高价转增摊薄大坑（严禁追入）", True, early["raw_p"] >= 6.00),
+        ]
+        for band, verdict, is_trap, cond in tier_defs:
+            g = early[cond]
+            if g.empty:
+                continue
+            price_tiers.append({
+                "band": band,
+                "verdict": verdict,
+                "is_trap": is_trap,
+                "n": int(len(g)),
+                "delist_rate": clean_num(float(g["is_delisted"].mean())),
+                "ret_20d_mean": clean_num(float(g["ret_20d"].mean())),
+                "win_20d": clean_num(float((g["ret_20d"] > 0).mean())),
+                "ret_60d_mean": clean_num(float(g["ret_60d"].mean())),
+                "ret_60d_med": clean_num(float(g["ret_60d"].median())),
+                "win_60d": clean_num(float((g["ret_60d"] > 0).mean())),
+            })
+
+    # 3. Pre-announcement 20d pullback timing (within 1.30-4.00 band)
+    pullback_tiers = []
+    if not early.empty:
+        ev_band = early[(early["raw_p"] >= 1.30) & (early["raw_p"] <= 4.00)]
+        pb_defs = [
+            ("大跌错杀 (< -15%)", ev_band["ret20_pre"] < -0.15),
+            ("温和回调 (-15% ~ 0%)", (ev_band["ret20_pre"] >= -0.15) & (ev_band["ret20_pre"] < 0.0)),
+            ("温和启动 (0% ~ +20%)", (ev_band["ret20_pre"] >= 0.0) & (ev_band["ret20_pre"] < 0.20)),
+            ("追高过热 (≥ +20%)", ev_band["ret20_pre"] >= 0.20),
+        ]
+        for lbl, cond in pb_defs:
+            g = ev_band[cond]
+            if g.empty:
+                continue
+            pullback_tiers.append({
+                "bucket": lbl,
+                "n": int(len(g)),
+                "ret_20d_mean": clean_num(float(g["ret_20d"].mean())),
+                "win_20d": clean_num(float((g["ret_20d"] > 0).mean())),
+                "ret_60d_mean": clean_num(float(g["ret_60d"].mean())),
+                "win_60d": clean_num(float((g["ret_60d"] > 0).mean())),
+            })
+
+    # 4. Top 6 winners & Top 6 traps in 5y early stages
+    top_winners, top_traps = [], []
+    if not early.empty:
+        for _, r in early.sort_values("ret_60d", ascending=False).head(6).iterrows():
+            top_winners.append({
+                "ts_code": r["ts_code"], "name": r["name"], "stage_label": r["stage_label"],
+                "entry_date": r["entry_date"], "raw_p": clean_num(r["raw_p"], 2),
+                "ret_60d": clean_num(r["ret_60d"]), "max_60d": clean_num(r["max_60d"]),
+            })
+        for _, r in early.sort_values("ret_60d", ascending=True).head(6).iterrows():
+            pitfall = "面值退市雷区" if r["raw_p"] < 1.30 else "高价转增摊薄坑" if r["raw_p"] >= 4.00 else "程序失败/退市"
+            top_traps.append({
+                "ts_code": r["ts_code"], "name": r["name"], "stage_label": r["stage_label"],
+                "entry_date": r["entry_date"], "raw_p": clean_num(r["raw_p"], 2),
+                "ret_60d": clean_num(r["ret_60d"]), "is_delisted": bool(r["is_delisted"]),
+                "pitfall_type": pitfall,
+            })
+
+    return {
+        "period": "2021-01 至 2026-12（近5年全样本）",
+        "companies": int(ev5["ts_code"].nunique()),
+        "delisted_companies": int(sum(1 for c in ev5["ts_code"].unique() if meta_by_code.get(c, {}).get("list_status") == "D")),
+        "transitions": transitions,
+        "price_tiers": price_tiers,
+        "pullback_tiers": pullback_tiers,
+        "top_winners": top_winners,
+        "top_traps": top_traps,
+    }
+
+
 def run_all() -> dict:
     events, price_map, meta_by_code, csi300, csi1000 = load_universe_and_prices()
     if csi300.empty:
@@ -558,44 +740,48 @@ def run_all() -> dict:
     strategies_cfg = [
         StrategyConfig(
             key="sma_core",
-            name="专户核心策略：深度折价预重整组合（1000万级）",
-            subtitle="聚焦1.25–3.80元低价重整安全边际，在预重整与投资人阶段建仓，于表决/获批摊薄前兑现（闲置资金按1.8%货基计息）",
-            entry_stages=("04_pre_restructuring", "05_investor"),
+            name="纯二级专户核心策略（1000万级 · 分档折价）",
+            subtitle="从03申请苗头/04预重整/05投资人介入：1.30–2.50元与恐慌错杀10%满配，2.50–3.80元5–7%试探，表决/获批前兑现",
+            entry_stages=("03_application", "04_pre_restructuring", "05_investor"),
             exit_stages=("07_creditor_vote", "08_plan_approval", "09_capital_conversion"),
             initial_capital=10_000_000.0,
             max_positions=10,
             max_single_weight=0.10,
-            min_raw_price=1.25,
+            min_raw_price=1.30,
+            core_max_raw_price=2.50,
             max_raw_price=3.80,
-            hard_raw_price_stop=1.10,
+            use_tiered_sizing=True,
+            hard_raw_price_stop=1.15,
             min_adv20_rmb=15_000_000.0,
             max_pre_runup_20d=0.35,
             stop_loss=-0.28,
             take_profit=0.80,
             trailing_activate=0.35,
             trailing_drawdown=0.12,
-            max_hold_days=75,
+            max_hold_days=80,
             cash_annual_yield=0.018,
         ),
         StrategyConfig(
             key="sma_bond_plus",
-            name="公募专户「固收+重整Alpha」产品版",
-            subtitle="同等深度折价重整权益仓位（日均实投~21%），闲置~79%资金配置高等级短久期信用债/利率债打底（3.8%年化票息）",
-            entry_stages=("04_pre_restructuring", "05_investor"),
+            name="公募专户「固收+纯二级重整」产品版",
+            subtitle="同等纯二级分档重整权益仓位，闲置现金配置高等级短久期信用债/逆回购打底（3.8%年化票息），兼顾机构级低回撤",
+            entry_stages=("03_application", "04_pre_restructuring", "05_investor"),
             exit_stages=("07_creditor_vote", "08_plan_approval", "09_capital_conversion"),
             initial_capital=10_000_000.0,
             max_positions=10,
             max_single_weight=0.10,
-            min_raw_price=1.25,
+            min_raw_price=1.30,
+            core_max_raw_price=2.50,
             max_raw_price=3.80,
-            hard_raw_price_stop=1.10,
+            use_tiered_sizing=True,
+            hard_raw_price_stop=1.15,
             min_adv20_rmb=15_000_000.0,
             max_pre_runup_20d=0.35,
             stop_loss=-0.28,
             take_profit=0.80,
             trailing_activate=0.35,
             trailing_drawdown=0.12,
-            max_hold_days=75,
+            max_hold_days=80,
             cash_annual_yield=0.038,
         ),
         StrategyConfig(
@@ -632,21 +818,23 @@ def run_all() -> dict:
             key=f"cap_{cap_m}m",
             name=f"{cap_m}00万规模" if cap_m < 100 else "1亿元规模",
             subtitle=f"{cap_m}M RMB 容量压力测试",
-            entry_stages=("04_pre_restructuring", "05_investor"),
+            entry_stages=("03_application", "04_pre_restructuring", "05_investor"),
             exit_stages=("07_creditor_vote", "08_plan_approval", "09_capital_conversion"),
             initial_capital=cap_m * 1_000_000.0,
             max_positions=10,
             max_single_weight=0.10,
-            min_raw_price=1.25,
+            min_raw_price=1.30,
+            core_max_raw_price=2.50,
             max_raw_price=3.80,
-            hard_raw_price_stop=1.10,
+            use_tiered_sizing=True,
+            hard_raw_price_stop=1.15,
             min_adv20_rmb=max(15_000_000.0, cap_m * 1_000_000.0 * 0.10 / 0.15 * 0.5),
             max_pre_runup_20d=0.35,
             stop_loss=-0.28,
             take_profit=0.80,
             trailing_activate=0.35,
             trailing_drawdown=0.12,
-            max_hold_days=75,
+            max_hold_days=80,
             cash_annual_yield=0.018,
         )
         res = simulate_portfolio(cap_cfg, events, price_map, meta_by_code, all_dates, csi300_s)
@@ -679,10 +867,11 @@ def run_all() -> dict:
         b0 = float(s1000.iloc[0])
         bench_curves["csi1000"] = [clean_num(float(v) / b0, 4) for v in s1000.values]
 
+    five_year_study = build_five_year_study(events, price_map, meta_by_code)
     delisted_in_prices = sum(1 for c in price_map if meta_by_code.get(c, {}).get("list_status") == "D")
     payload = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "model_version": "sma-portfolio-backtest-v1-survivorship-free",
+        "model_version": "sma-portfolio-backtest-v2-5y-pitfalls",
         "universe": {
             "priced_a_shares": len(price_map),
             "listed_stocks": len(price_map) - delisted_in_prices,
@@ -691,6 +880,7 @@ def run_all() -> dict:
             "start_date": all_dates[0] if all_dates else "",
             "end_date": all_dates[-1] if all_dates else "",
         },
+        "five_year_study": five_year_study,
         "methodology": [
             "零幸存者偏差：完整纳入 2018-2026 年全部真实 A 股重整标的（含已退市公司），退市未平仓按末日收盘价额外折价 10% 强制清算。",
             "严禁未来函数：公告当日盘后产生信号，严格于次一交易日（T+1）集合竞价开盘价撮合，使用前复权 OHLCV 口径。",

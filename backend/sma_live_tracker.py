@@ -23,10 +23,11 @@ LEDGER_PATH = Path(os.environ.get("SMA_LEDGER_PATH", "/var/lib/restructuring-age
 CAPITAL_RMB = 10_000_000.0
 MAX_SINGLE_WEIGHT = 0.10
 MAX_POSITIONS = 10
-MIN_RAW_PRICE = 1.25
+MIN_RAW_PRICE = 1.30
+CORE_MAX_RAW_PRICE = 2.50
 IDEAL_MAX_RAW_PRICE = 3.80
-CAUTION_MAX_RAW_PRICE = 5.00
-HARD_RAW_PRICE_STOP = 1.12
+CAUTION_MAX_RAW_PRICE = 4.00
+HARD_RAW_PRICE_STOP = 1.15
 MIN_ADV20_RMB = 15_000_000.0
 MAX_PARTICIPATION = 0.15
 
@@ -136,36 +137,38 @@ def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
     else:
         checks.append({"gate": "法律合规排雷", "passed": True, "detail": f"当前处于{stage_label}，无否决性法律裁定"})
 
-    # 2. Stage Window Gate
-    in_core_stage = stage in {"04_pre_restructuring", "05_investor"}
+    # 2. Stage Window Gate (from earliest 03_application clue -> 04 pre -> 05 investor)
+    in_core_stage = stage in {"03_application", "04_pre_restructuring", "05_investor"}
     in_accept_stage = stage == "06_court_acceptance"
     in_exit_stage = stage in {"07_creditor_vote", "08_plan_approval", "09_capital_conversion", "10_execution", "11_risk_removed"}
     checks.append({
         "gate": "事件周期窗口",
         "passed": in_core_stage,
-        "detail": f"{stage_label}（{'黄金赔率建仓窗' if in_core_stage else '受理观察窗' if in_accept_stage else '方案兑现/退出期' if in_exit_stage else '早期观察期'}）",
+        "detail": f"{stage_label}（{'黄金启动/主升建仓窗' if in_core_stage else '受理观察窗' if in_accept_stage else '获批/执行兑现退出期' if in_exit_stage else '早期观察期'}）",
     })
 
     # 3. Valuation & Face-Value Safety Gate
+    is_deep_discount = raw_px is not None and MIN_RAW_PRICE <= raw_px <= CORE_MAX_RAW_PRICE
+    is_panic_pullback = ret20 is not None and ret20 <= -0.10
     if raw_px is None:
         val_ok = False
         val_detail = "缺少最新原始股价数据"
     elif raw_px < HARD_RAW_PRICE_STOP:
         val_ok = False
-        val_detail = f"现价 {raw_px:.2f}元 < {HARD_RAW_PRICE_STOP:.2f}元，触发面值退市红线"
+        val_detail = f"现价 {raw_px:.2f}元 < {HARD_RAW_PRICE_STOP:.2f}元，触发面值退市红线（5年退市率71%）"
         hard_vetoes.append(val_detail)
     elif raw_px < MIN_RAW_PRICE:
         val_ok = False
-        val_detail = f"现价 {raw_px:.2f}元 逼近1元面值红线，暂不建仓"
+        val_detail = f"现价 {raw_px:.2f}元 处于1.15–1.30元面值警戒区，严禁新建仓"
+    elif raw_px <= CORE_MAX_RAW_PRICE:
+        val_ok = True
+        val_detail = f"现价 {raw_px:.2f}元 处于1.30–2.50元极度折价黄金区（近5年60日胜率68%）"
     elif raw_px <= IDEAL_MAX_RAW_PRICE:
         val_ok = True
-        val_detail = f"现价 {raw_px:.2f}元 处于1.25–3.80元深度折价安全带"
-    elif raw_px <= CAUTION_MAX_RAW_PRICE:
-        val_ok = False
-        val_detail = f"现价 {raw_px:.2f}元 偏高（3.80–5.00元），需防范转增摊薄"
+        val_detail = f"现价 {raw_px:.2f}元 处于2.50–3.80元合理折价区（{'叠加恐慌错杀回调' if is_panic_pullback else '建议5%试探参与'}）"
     else:
         val_ok = False
-        val_detail = f"现价 {raw_px:.2f}元 > 5.00元，历史回测显示高价重整股摊薄回撤风险极高"
+        val_detail = f"现价 {raw_px:.2f}元 > 3.80元，近5年实证高价重整股60日中位收益为负（摊薄大坑）"
     checks.append({"gate": "估值与面值安全垫", "passed": val_ok, "detail": val_detail})
 
     # 4. 10M+ SMA Liquidity Gate
@@ -189,16 +192,16 @@ def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
         "detail": f"20日涨幅 {ret20*100:+.1f}% · 60日分位 {pos60*100:.0f}%" if (ret20 is not None and pos60 is not None) else "等待完整波动区间统计",
     })
 
-    # Determine Action & Target Allocation for 10M SMA
+    # Determine Action & Target Allocation for 10M Pure-Secondary SMA
     if hard_vetoes:
         action_code, action_label, target_weight = "HARD_VETO", "硬否决 · 严禁买入/清仓", 0.0
     elif in_exit_stage:
         action_code, action_label, target_weight = "HARVEST_EXIT", "兑现期 · 逢高止盈退出", 0.0
-    elif in_core_stage and val_ok and liq_ok and not overheated:
+    elif in_core_stage and val_ok and liq_ok and not overheated and (is_deep_discount or is_panic_pullback):
         action_code, action_label, target_weight = "BUILD_CORE", "核心建仓 · 目标 10% (100万)", 0.10
-    elif in_core_stage and liq_ok and raw_px is not None and MIN_RAW_PRICE <= raw_px <= CAUTION_MAX_RAW_PRICE and not overheated:
-        action_code, action_label, target_weight = "PROBE_HALF", "试探观察 · 上限 5% (50万)", 0.05
-    elif in_accept_stage and val_ok and liq_ok and not overheated:
+    elif in_core_stage and val_ok and liq_ok and not overheated:
+        action_code, action_label, target_weight = "PROBE_HALF", "折价试探 · 目标 5% (50万)", 0.05
+    elif in_accept_stage and is_deep_discount and liq_ok and not overheated:
         action_code, action_label, target_weight = "PROBE_HALF", "受理确认 · 试探 5% (50万)", 0.05
     else:
         action_code, action_label, target_weight = "WATCH_CATALYST", "持续跟踪 · 等待触发", 0.0

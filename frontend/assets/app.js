@@ -56,6 +56,67 @@
     }
   }
 
+  function renderFiveYearPlaybook() {
+    const fy = state.backtest?.five_year_study;
+    if (!fy) return;
+    const metaEl = document.getElementById("fiveYearMeta");
+    if (metaEl) metaEl.textContent = `${fy.period} · 覆盖 ${fy.companies} 家真实 A 股（含 ${fy.delisted_companies} 家已退市）`;
+
+    document.querySelector("#transitionTable tbody").innerHTML = (fy.transitions || []).map(t => `
+      <tr>
+        <td><strong>${esc(t.segment)}</strong></td>
+        <td class="num">${t.n}</td>
+        <td class="num ${numCls(t.mean_ret)}">${pct(t.mean_ret, 1)}</td>
+        <td class="num ${numCls(t.median_ret)}">${pct(t.median_ret, 1)}</td>
+        <td class="num">${pctPlain(t.win_rate, 0)}</td>
+        <td class="num">${t.avg_days}d</td>
+        <td><span class="tag ${t.is_trap ? "tag-red" : "tag-green"}">${esc(t.verdict)}</span></td>
+      </tr>
+    `).join("");
+
+    document.querySelector("#priceTierTable tbody").innerHTML = (fy.price_tiers || []).map(p => `
+      <tr>
+        <td><strong>${esc(p.band)}</strong></td>
+        <td class="num">${p.n}</td>
+        <td class="num ${p.delist_rate >= 0.4 ? "neg" : ""}">${pctPlain(p.delist_rate, 0)}</td>
+        <td class="num ${numCls(p.ret_20d_mean)}">${pct(p.ret_20d_mean, 1)} / ${pctPlain(p.win_20d, 0)}</td>
+        <td class="num ${numCls(p.ret_60d_mean)}">${pct(p.ret_60d_mean, 1)} / ${pctPlain(p.win_60d, 0)}</td>
+        <td><span class="tag ${p.is_trap ? "tag-red" : "tag-green"}">${esc(p.verdict)}</span></td>
+      </tr>
+    `).join("");
+
+    document.querySelector("#pullbackTable tbody").innerHTML = (fy.pullback_tiers || []).map(b => `
+      <tr>
+        <td><strong>${esc(b.bucket)}</strong></td>
+        <td class="num">${b.n}</td>
+        <td class="num ${numCls(b.ret_20d_mean)}">${pct(b.ret_20d_mean, 1)}</td>
+        <td class="num">${pctPlain(b.win_20d, 0)}</td>
+        <td class="num ${numCls(b.ret_60d_mean)}">${pct(b.ret_60d_mean, 1)}</td>
+        <td class="num">${pctPlain(b.win_60d, 0)}</td>
+      </tr>
+    `).join("");
+
+    const winRows = (fy.top_winners || []).slice(0, 4).map(w => `
+      <tr>
+        <td><span class="tag tag-green">标杆牛股</span></td>
+        <td><strong>${esc(w.name)}</strong> <small class="muted">${esc(w.ts_code)} · ${esc(w.stage_label)}</small></td>
+        <td class="num">¥${Number(w.raw_p).toFixed(2)}</td>
+        <td class="num pos">${pct(w.ret_60d, 1)}</td>
+        <td><small>60日峰 ${pct(w.max_60d, 0)} (${esc(w.entry_date)})</small></td>
+      </tr>
+    `);
+    const trapRows = (fy.top_traps || []).slice(0, 4).map(t => `
+      <tr>
+        <td><span class="tag tag-red">真实大坑</span></td>
+        <td><strong>${esc(t.name)}</strong> <small class="muted">${esc(t.ts_code)} · ${esc(t.stage_label)}</small></td>
+        <td class="num">¥${Number(t.raw_p).toFixed(2)}</td>
+        <td class="num neg">${pct(t.ret_60d, 1)}</td>
+        <td><small>${esc(t.pitfall_type)}${t.is_delisted ? " · 已退市" : ""}</small></td>
+      </tr>
+    `);
+    document.querySelector("#casesTable tbody").innerHTML = [...winRows, ...trapRows].join("");
+  }
+
   function renderBacktestCharts() {
     const bt = state.backtest;
     if (!bt) return;
@@ -350,6 +411,7 @@
     state.live = live;
     state.stageBt = stageBt;
     renderHero();
+    renderFiveYearPlaybook();
     renderBacktestCharts();
     renderStageEventStudy();
     renderPaperLedger();
