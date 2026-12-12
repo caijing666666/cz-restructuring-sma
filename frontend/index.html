@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A股破产重整特殊机会专户投研与交易平台 · 1000万+公募专户级组合回测、容量压力测试、未来催化跟踪与实盘指令系统">
+  <title>重整专户投研交易平台 · cz.becoming.fund</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-logo">R</span>
+        <div class="brand-text">
+          <strong>破产重整特殊机会专户</strong>
+          <small>cz.becoming.fund · 1000万+ 公募专户级量化事件策略</small>
+        </div>
+      </div>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#overview" class="nav-link active">专户总览</a>
+        <a href="#backtest" class="nav-link">组合回测</a>
+        <a href="#live" class="nav-link">实盘指令</a>
+        <a href="#catalysts" class="nav-link">催化日历</a>
+        <a href="#universe" class="nav-link">全池尽调</a>
+      </nav>
+      <div class="status-pill" id="headerStatus">
+        <span class="pulse-dot"></span>
+        <span id="updatedAt">正在同步实盘数据...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 1. OVERVIEW / HERO -->
+    <section id="overview" class="hero-section">
+      <div class="hero-head">
+        <div>
+          <span class="eyebrow">A-SHARE DISTRESSED &amp; RESTRUCTURING SMA · SURVIVORSHIP-BIAS FREE</span>
+          <h1>破产重整事件驱动专户策略</h1>
+          <p class="hero-lede" id="heroSummary">
+            基于 2018–2026 年全市场真实 A 股破产重整样本（含全部已退市公司），严格遵循公募专户「双十限制」、面值退市红线与 15% 日成交额上限，捕捉「预重整 → 投资人敲定」阶段的深度折价重估 Alpha。
+          </p>
+        </div>
+        <div class="hero-badges">
+          <div class="badge-chip"><span>目标产品规模</span><strong>¥1,000万 – 5,000万</strong></div>
+          <div class="badge-chip"><span>单票集中度上限</span><strong>≤ 10% (双十限制)</strong></div>
+          <div class="badge-chip"><span>估值安全带</span><strong>¥1.25 – ¥3.80</strong></div>
+          <div class="badge-chip"><span>数据覆盖</span><strong id="universeBadge">--</strong></div>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="heroKpis">
+        <article class="kpi-card primary">
+          <span class="kpi-label">专户「固收+重整」年化收益</span>
+          <strong class="kpi-value" id="kpiBondCagr">--</strong>
+          <small class="kpi-sub" id="kpiBondSub">闲置底仓 3.8% 短债 + 重整事件 Alpha</small>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">纯权益核心策略年化 / 实投 ROIC</span>
+          <strong class="kpi-value" id="kpiCoreCagr">--</strong>
+          <small class="kpi-sub" id="kpiCoreRoic">实际投入资金年化收益率 --</small>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">夏普比率 / 卡玛比率</span>
+          <strong class="kpi-value" id="kpiSharpe">--</strong>
+          <small class="kpi-sub" id="kpiMdd">最大回撤 -- · 零幸存者偏差</small>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">单笔胜率 / 盈亏比</span>
+          <strong class="kpi-value" id="kpiWinRate">--</strong>
+          <small class="kpi-sub" id="kpiTrades">历史完整撮合 -- 笔</small>
+        </article>
+        <article class="kpi-card accent">
+          <span class="kpi-label">今日可执行信号（1000万模型）</span>
+          <strong class="kpi-value" id="kpiLiveSignals">--</strong>
+          <small class="kpi-sub" id="kpiLiveSub">模型净值 -- · 实时跟踪中</small>
+        </article>
+      </div>
+
+      <!-- Core Investment Thesis & Risk Insight Strip -->
+      <div class="insight-strip">
+        <div class="insight-item">
+          <span class="tag tag-green">核心 Alpha 来源</span>
+          <p><strong>1.25–3.80元深度折价 + 预重整/投资人窗口</strong>：全样本实证显示，低价困境股在预重整阶段 20/40 日胜率显著领先；高于 5 元的高价重整股因转增摊薄压力，20 日中位收益为负。</p>
+        </div>
+        <div class="insight-item">
+          <span class="tag tag-amber">组合风控铁律</span>
+          <p><strong>分散 8–10 只 + 方案获批前兑现</strong>：单票上限 10%（100 万），强制剔除面值退市风险（&lt;1.25 元）、一字跌停顺延撮合、进入表决/获批阶段果断兑现，规避除权摊薄回撤。</p>
+        </div>
+        <div class="insight-item">
+          <span class="tag tag-blue">1000万+ 专户结构</span>
+          <p><strong>固收打底 + 重整事件增强</strong>：因严格排雷后日均权益仓位约 21%，将约 79% 闲置资金配置高等级短久期信用债/逆回购，可兼顾机构级低回撤、高容量与稳健复利。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. BACKTEST & CAPACITY -->
+    <section id="backtest" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">HISTORICAL PORTFOLIO BACKTEST · 2018–2026</span>
+          <h2>1000万级专户组合回测与容量验证</h2>
+        </div>
+        <div class="tab-group" id="strategyTabs" role="tablist">
+          <button type="button" class="tab-btn active" data-strategy="sma_bond_plus">固收+重整Alpha</button>
+          <button type="button" class="tab-btn" data-strategy="sma_core">纯权益核心组合</button>
+          <button type="button" class="tab-btn" data-strategy="naive_baseline">对照组：无过滤盲买</button>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 id="chartTitle">累计净值曲线（对比沪深300 / 中证1000 / 无过滤对照组）</h3>
+            <p id="chartSubtitle" class="muted">严格 T+1 开盘撮合 · 含双边佣金、印花税、动态冲击成本、涨跌停/停牌顺延及 82 家退市公司清算折价</p>
+          </div>
+          <div class="chart-legend" id="chartLegend">
+            <span><i class="swatch" style="background:#1d4ed8"></i>固收+重整Alpha</span>
+            <span><i class="swatch" style="background:#059669"></i>纯权益核心组合</span>
+            <span><i class="swatch" style="background:#94a3b8"></i>对照组(无过滤)</span>
+            <span><i class="swatch" style="background:#f59e0b"></i>沪深300</span>
+            <span><i class="swatch" style="background:#8b5cf6"></i>中证1000</span>
+          </div>
+        </div>
+        <div id="equityChartWrap" class="svg-chart-wrap"></div>
+        <div class="chart-subhead"><span>动态回撤曲线（当前选中策略）</span><span id="ddPeakInfo" class="muted">--</span></div>
+        <div id="drawdownChartWrap" class="svg-chart-wrap small"></div>
+      </div>
+
+      <!-- Yearly Breakdown + Capacity Stress Test -->
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>分年度收益与风控表现（2018–2026）</h3>
+            <span class="muted" id="yearlyStratLabel">固收+重整Alpha</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="yearlyTable">
+              <thead>
+                <tr>
+                  <th>年份</th>
+                  <th class="num">策略收益</th>
+                  <th class="num">沪深300</th>
+                  <th class="num">超额收益</th>
+                  <th class="num">年内回撤</th>
+                  <th class="num">交易笔数</th>
+                  <th class="num">胜率</th>
+                  <th class="num">日均仓位</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>资金容量压力测试（1000万 – 1亿元）</h3>
+            <span class="muted">单日成交 ≤ 15% 当日市场成交额</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="capacityTable">
+              <thead>
+                <tr>
+                  <th>产品规模</th>
+                  <th class="num">年化收益</th>
+                  <th class="num">累计收益</th>
+                  <th class="num">最大回撤</th>
+                  <th class="num">夏普</th>
+                  <th class="num">日均仓位</th>
+                  <th class="num">年化冲击成本</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="method-box">
+            <h4>机构级回测风控口径说明</h4>
+            <ul id="methodologyList"></ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- 12-Stage Lifecycle Event Study + Notable Historical Trades -->
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>12 阶段重整生命周期事件研究（285 家前复权实证）</h3>
+            <span class="muted">为什么必须在预重整介入、获批前兑现</span>
+          </div>
+          <div id="stageBars" class="stage-bars"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>典型历史撮合审计（高收益标杆 + 真实止损/排雷）</h3>
+            <span class="muted">透明呈现盈亏来源，不隐瞒失败样本</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="notableTradesTable">
+              <thead>
+                <tr>
+                  <th>标的</th>
+                  <th>入场阶段</th>
+                  <th>建仓/退出</th>
+                  <th class="num">持仓天数</th>
+                  <th class="num">收益率</th>
+                  <th>退出原因</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. LIVE PORTFOLIO & TRADE BLOTTER -->
+    <section id="live" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">FORWARD PAPER PORTFOLIO &amp; ACTIONABLE TRADE BLOTTER</span>
+          <h2>1000万模型专户实盘账本与今日交易指令</h2>
+        </div>
+        <div class="tab-group" id="blotterFilter">
+          <button type="button" class="tab-btn active" data-action="ALL">全部指令</button>
+          <button type="button" class="tab-btn" data-action="BUILD_CORE">核心建仓(10%)</button>
+          <button type="button" class="tab-btn" data-action="PROBE_HALF">试探观察(5%)</button>
+          <button type="button" class="tab-btn" data-action="HARVEST_EXIT">兑现退出</button>
+          <button type="button" class="tab-btn" data-action="HARD_VETO">硬否决排雷</button>
+        </div>
+      </div>
+
+      <!-- Paper Portfolio Summary -->
+      <div class="ledger-bar" id="paperLedgerBar">
+        <div><span>模型成立日</span><strong id="ledgerInception">--</strong></div>
+        <div><span>当前总资产</span><strong id="ledgerEquity">--</strong></div>
+        <div><span>模型净值</span><strong id="ledgerNav">--</strong></div>
+        <div><span>当前权益仓位</span><strong id="ledgerInvested">--</strong></div>
+        <div><span>短债/现金底仓</span><strong id="ledgerCash">--</strong></div>
+        <div><span>持仓标的数量</span><strong id="ledgerCount">--</strong></div>
+      </div>
+
+      <div class="card" id="holdingsCard">
+        <div class="card-head">
+          <h3>当前模拟实盘持仓明细</h3>
+          <span class="muted">每日随早/午/晚定时任务自动盯市与调仓留痕</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="holdingsTable">
+            <thead>
+              <tr>
+                <th>标的</th>
+                <th>入场阶段 / 当前阶段</th>
+                <th class="num">建仓日 / 成本价</th>
+                <th class="num">最新价</th>
+                <th class="num">持仓市值</th>
+                <th class="num">组合权重</th>
+                <th class="num">浮动盈亏</th>
+                <th>下一核验节点</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Actionable Trade Blotter -->
+      <div class="card">
+        <div class="card-head">
+          <h3>今日专户交易指令与五道门槛审查（点击任意标的查看深度尽调）</h3>
+          <span class="muted" id="blotterCount">--</span>
+        </div>
+        <div id="blotterList" class="blotter-grid"></div>
+      </div>
+    </section>
+
+    <!-- 4. FORWARD CATALYST PIPELINE -->
+    <section id="catalysts" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">FORWARD EVENT CALENDAR &amp; MILESTONE TRACKER</span>
+          <h2>未来重整催化日历与关键节点跟踪</h2>
+        </div>
+        <span class="muted">按策略优先级与最新公告时效排序，直接链接巨潮资讯原公告</span>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="data-table" id="catalystTable">
+            <thead>
+              <tr>
+                <th>标的</th>
+                <th>当前阶段 → 下一节点</th>
+                <th>策略定位</th>
+                <th class="num">最新价</th>
+                <th class="num">20日均额</th>
+                <th>最新公告 / 距今</th>
+                <th>下一核验动作</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. FULL UNIVERSE & RESEARCH WORKBENCH -->
+    <section id="universe" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">FULL RESTRUCTURING UNIVERSE &amp; EVIDENCE SEARCH</span>
+          <h2>全市场活跃重整标的尽调池</h2>
+        </div>
+        <div class="search-controls">
+          <input id="universeSearch" type="search" placeholder="搜索代码、名称或最新公告标题...">
+          <select id="universeStageFilter">
+            <option value="ALL">全部重整阶段</option>
+            <option value="04_pre_restructuring">04 · 预重整</option>
+            <option value="05_investor">05 · 投资人进展</option>
+            <option value="06_court_acceptance">06 · 法院正式受理</option>
+            <option value="07_creditor_vote">07 · 债权人/出资人表决</option>
+            <option value="08_plan_approval">08 · 重整计划获批</option>
+            <option value="09_capital_conversion">09 · 转增与资金执行</option>
+            <option value="10_execution">10 · 计划执行</option>
+            <option value="99_failure">99 · 程序失败/终止</option>
+          </select>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="data-table" id="universeTable">
+            <thead>
+              <tr>
+                <th>标的</th>
+                <th>阶段 / 进度</th>
+                <th>专户评分</th>
+                <th>动作建议</th>
+                <th class="num">现价 / 20日涨跌</th>
+                <th class="num">ADV20 / 建仓天数</th>
+                <th>最新公告</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <p><strong>风险与合规提示：</strong>本平台数据来自公开交易所公告（巨潮资讯）与 Tushare 前复权历史行情，用于破产重整特殊机会专户策略的量化回测、风险排雷与研究跟踪。历史回测包含退市与失败样本，但不代表未来收益承诺；实盘下单前须由投研团队核对最新公告原文与流动性。</p>
+      <p class="muted" id="footerMeta">cz.becoming.fund · 每日 07:55 / 12:45 / 20:55 自动同步公告与行情</p>
+    </footer>
+  </main>
+
+  <!-- DEEP DIVE MODAL -->
+  <dialog id="detailModal" class="modal">
+    <div class="modal-head">
+      <div>
+        <span class="eyebrow" id="modalCode">--</span>
+        <h2 id="modalTitle">--</h2>
+      </div>
+      <button type="button" id="closeModal" class="modal-close" aria-label="关闭">×</button>
+    </div>
+    <div id="modalBody" class="modal-body"></div>
+  </dialog>
+
+  <script src="./assets/charts.js"></script>
+  <script src="./assets/app.js"></script>
+</body>
+</html>

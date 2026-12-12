@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+import json
+import math
+import os
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+try:
+    from .restructuring_domain import STAGE_LABELS, STAGE_SEQUENCE
+except ImportError:
+    from restructuring_domain import STAGE_LABELS, STAGE_SEQUENCE
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUTS = ROOT / "outputs"
+PRICE_DIR_V2 = OUTPUTS / "historical_prices_v2"
+SITE_DATA = Path(os.environ.get("SITE_DATA_DIR", OUTPUTS / "restructuring-site" / "data"))
+LEDGER_PATH = Path(os.environ.get("SMA_LEDGER_PATH", "/var/lib/restructuring-agent/sma_paper_ledger.json"))
+
+CAPITAL_RMB = 10_000_000.0
+MAX_SINGLE_WEIGHT = 0.10
+MAX_POSITIONS = 10
+MIN_RAW_PRICE = 1.25
+IDEAL_MAX_RAW_PRICE = 3.80
+CAUTION_MAX_RAW_PRICE = 5.00
+HARD_RAW_PRICE_STOP = 1.12
+MIN_ADV20_RMB = 15_000_000.0
+MAX_PARTICIPATION = 0.15
+
+
+def clean_num(val, digits: int = 4):
+    if val is None or (isinstance(val, float) and (math.isnan(val) or math.isinf(val))):
+        return None
+    return round(float(val), digits)
+
+
+def load_json(path: Path, default: dict) -> dict:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def latest_price_stats(ts_code: str, timing_signal: dict | None) -> dict:
+    stats = {
+        "trade_date": None,
+        "raw_close": None,
+        "qfq_close": None,
+        "adv20_rmb": None,
+        "ret20": None,
+        "position_60d": None,
+        "drawdown_20d": None,
+        "distance_ma20": None,
+        "pct_chg": None,
+        "price_mode": "历史日线",
+    }
+    # First read local v2 price file for raw_close & adv20_rmb
+    p = PRICE_DIR_V2 / f"{ts_code}.csv"
+    if p.exists():
+        try:
+            df = pd.read_csv(p, dtype={"trade_date": str}).tail(65)
+            if not df.empty:
+                last = df.iloc[-1]
+                stats["trade_date"] = str(last["trade_date"])
+                stats["raw_close"] = clean_num(float(last["raw_close"]) if "raw_close" in df.columns and pd.notna(last.get("raw_close")) else float(last["close"]), 3)
+                stats["qfq_close"] = clean_num(float(last["close"]), 3)
+                stats["pct_chg"] = clean_num(float(last.get("pct_chg", 0.0)), 2)
+                if "amount" in df.columns:
+                    amts = pd.to_numeric(df["amount"].tail(20), errors="coerce").dropna() * 1000.0
+                    if not amts.empty:
+                        stats["adv20_rmb"] = clean_num(float(amts.mean()), 0)
+                closes = pd.to_numeric(df["close"], errors="coerce").dropna()
+                if len(closes) >= 21:
+                    stats["ret20"] = clean_num(float(closes.iloc[-1] / closes.iloc[-21] - 1.0), 4)
+                if len(closes) >= 20:
+                    ma20 = float(closes.tail(20).mean())
+                    hi20 = float(pd.to_numeric(df["high"].tail(20), errors="coerce").max())
+                    hi60 = float(pd.to_numeric(df["high"].tail(60), errors="coerce").max())
+                    lo60 = float(pd.to_numeric(df["low"].tail(60), errors="coerce").min())
+                    c = float(closes.iloc[-1])
+                    stats["distance_ma20"] = clean_num(c / ma20 - 1.0, 4) if ma20 > 0 else None
+                    stats["drawdown_20d"] = clean_num(c / hi20 - 1.0, 4) if hi20 > 0 else None
+                    stats["position_60d"] = clean_num((c - lo60) / (hi60 - lo60), 4) if hi60 > lo60 else 0.5
+        except Exception:
+            pass
+
+    # Overlay fresher timing_signal metrics if available
+    if timing_signal:
+        m = timing_signal.get("metrics") or {}
+        if m.get("trade_date") and (not stats["trade_date"] or str(m["trade_date"]) >= str(stats["trade_date"])):
+            stats["trade_date"] = str(m["trade_date"])
+            stats["price_mode"] = str(m.get("price_mode") or "实时/日线")
+            if m.get("close") is not None:
+                stats["qfq_close"] = clean_num(m["close"], 3)
+                if stats["raw_close"] is None:
+                    stats["raw_close"] = stats["qfq_close"]
+            if m.get("avg_amount_20d_k_cny") is not None:
+                stats["adv20_rmb"] = clean_num(float(m["avg_amount_20d_k_cny"]) * 1000.0, 0)
+            if m.get("position_60d") is not None:
+                stats["position_60d"] = clean_num(m["position_60d"], 4)
+            if m.get("drawdown_20d") is not None:
+                stats["drawdown_20d"] = clean_num(m["drawdown_20d"], 4)
+            if m.get("distance_ma20") is not None:
+                stats["distance_ma20"] = clean_num(m["distance_ma20"], 4)
+    return stats
+
+
+def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
+    ts_code = str(opp["ts_code"])
+    name = str(opp.get("name", ts_code))
+    lifecycle = opp.get("lifecycle") or {}
+    stage = str(lifecycle.get("current_stage") or opp.get("stage", "other"))
+    stage_label = STAGE_LABELS.get(stage, stage)
+    risks = opp.get("risks") or []
+    px = latest_price_stats(ts_code, sig)
+
+    raw_px = px["raw_close"]
+    adv20 = px["adv20_rmb"]
+    ret20 = px["ret20"]
+    pos60 = px["position_60d"]
+
+    # Five institutional SMA gates
+    checks = []
+    hard_vetoes = []
+
+    # 1. Legal / Failure Veto
+    if stage == "99_failure" or risks:
+        reason = "程序失败/终止/破产清算或终端否决风险"
+        hard_vetoes.append(reason)
+        checks.append({"gate": "法律合规排雷", "passed": False, "detail": reason})
+    else:
+        checks.append({"gate": "法律合规排雷", "passed": True, "detail": f"当前处于{stage_label}，无否决性法律裁定"})
+
+    # 2. Stage Window Gate
+    in_core_stage = stage in {"04_pre_restructuring", "05_investor"}
+    in_accept_stage = stage == "06_court_acceptance"
+    in_exit_stage = stage in {"07_creditor_vote", "08_plan_approval", "09_capital_conversion", "10_execution", "11_risk_removed"}
+    checks.append({
+        "gate": "事件周期窗口",
+        "passed": in_core_stage,
+        "detail": f"{stage_label}（{'黄金赔率建仓窗' if in_core_stage else '受理观察窗' if in_accept_stage else '方案兑现/退出期' if in_exit_stage else '早期观察期'}）",
+    })
+
+    # 3. Valuation & Face-Value Safety Gate
+    if raw_px is None:
+        val_ok = False
+        val_detail = "缺少最新原始股价数据"
+    elif raw_px < HARD_RAW_PRICE_STOP:
+        val_ok = False
+        val_detail = f"现价 {raw_px:.2f}元 < {HARD_RAW_PRICE_STOP:.2f}元，触发面值退市红线"
+        hard_vetoes.append(val_detail)
+    elif raw_px < MIN_RAW_PRICE:
+        val_ok = False
+        val_detail = f"现价 {raw_px:.2f}元 逼近1元面值红线，暂不建仓"
+    elif raw_px <= IDEAL_MAX_RAW_PRICE:
+        val_ok = True
+        val_detail = f"现价 {raw_px:.2f}元 处于1.25–3.80元深度折价安全带"
+    elif raw_px <= CAUTION_MAX_RAW_PRICE:
+        val_ok = False
+        val_detail = f"现价 {raw_px:.2f}元 偏高（3.80–5.00元），需防范转增摊薄"
+    else:
+        val_ok = False
+        val_detail = f"现价 {raw_px:.2f}元 > 5.00元，历史回测显示高价重整股摊薄回撤风险极高"
+    checks.append({"gate": "估值与面值安全垫", "passed": val_ok, "detail": val_detail})
+
+    # 4. 10M+ SMA Liquidity Gate
+    one_slot_rmb = CAPITAL_RMB * MAX_SINGLE_WEIGHT  # 100万
+    if adv20 is None or adv20 <= 0:
+        liq_ok = False
+        days_to_build = None
+        liq_detail = "缺少近20日日均成交额数据"
+    else:
+        max_day_order = adv20 * MAX_PARTICIPATION
+        days_to_build = round(one_slot_rmb / max(max_day_order, 1.0), 2)
+        liq_ok = adv20 >= MIN_ADV20_RMB
+        liq_detail = f"ADV20 {adv20/1e4:,.0f}万元（100万单票约需 {max(1.0, days_to_build):.1f} 日建仓，占日成交 {one_slot_rmb/adv20*100:.1f}%）"
+    checks.append({"gate": "千万级流动性承接", "passed": liq_ok, "detail": liq_detail})
+
+    # 5. Anti-Chasing / Timing Gate
+    overheated = (ret20 is not None and ret20 > 0.35) or (pos60 is not None and pos60 > 0.88)
+    checks.append({
+        "gate": "防追高与交易窗口",
+        "passed": not overheated,
+        "detail": f"20日涨幅 {ret20*100:+.1f}% · 60日分位 {pos60*100:.0f}%" if (ret20 is not None and pos60 is not None) else "等待完整波动区间统计",
+    })
+
+    # Determine Action & Target Allocation for 10M SMA
+    if hard_vetoes:
+        action_code, action_label, target_weight = "HARD_VETO", "硬否决 · 严禁买入/清仓", 0.0
+    elif in_exit_stage:
+        action_code, action_label, target_weight = "HARVEST_EXIT", "兑现期 · 逢高止盈退出", 0.0
+    elif in_core_stage and val_ok and liq_ok and not overheated:
+        action_code, action_label, target_weight = "BUILD_CORE", "核心建仓 · 目标 10% (100万)", 0.10
+    elif in_core_stage and liq_ok and raw_px is not None and MIN_RAW_PRICE <= raw_px <= CAUTION_MAX_RAW_PRICE and not overheated:
+        action_code, action_label, target_weight = "PROBE_HALF", "试探观察 · 上限 5% (50万)", 0.05
+    elif in_accept_stage and val_ok and liq_ok and not overheated:
+        action_code, action_label, target_weight = "PROBE_HALF", "受理确认 · 试探 5% (50万)", 0.05
+    else:
+        action_code, action_label, target_weight = "WATCH_CATALYST", "持续跟踪 · 等待触发", 0.0
+
+    # Composite SMA Priority Score (0-100)
+    score = int(opp.get("score", 0))
+    if in_core_stage:
+        score += 18
+    if val_ok:
+        score += 15
+    if liq_ok:
+        score += 10
+    if overheated:
+        score -= 15
+    if hard_vetoes:
+        score = 0
+    sma_score = max(0, min(100, score))
+
+    # Execution guidance
+    target_rmb = int(round(CAPITAL_RMB * target_weight))
+    exec_plan = ""
+    if target_rmb > 0:
+        tranche1 = int(target_rmb * 0.4)
+        tranche2 = int(target_rmb * 0.3)
+        tranche3 = target_rmb - tranche1 - tranche2
+        limit_px = round(raw_px * 1.02, 2) if raw_px else None
+        exec_plan = f"建议分三批建仓（{tranche1/1e4:.0f}万 / {tranche2/1e4:.0f}万 / {tranche3/1e4:.0f}万），限价不超过 {limit_px:.2f}元，单日成交不超当日成交额15%；跌破 {HARD_RAW_PRICE_STOP:.2f}元或出现程序否决立即清仓。" if limit_px else "等待有效行情后分三批限价建仓。"
+    elif action_code == "HARVEST_EXIT":
+        exec_plan = "已进入表决/获批/转增兑现阶段，历史回测显示后续摊薄回撤风险上升，持有仓位建议分2日逢高止盈退出。"
+    elif action_code == "HARD_VETO":
+        exec_plan = f"触发硬否决红线（{'；'.join(hard_vetoes)}），严禁新建仓；若持有则次日开盘不计成本挂跌停/市价清仓。"
+    else:
+        exec_plan = lifecycle.get("next_check") or "继续跟踪重整投资人遴选与法院受理进展，等待价格与阶段同时达标。"
+
+    # Days since latest announcement
+    latest_date = str(opp.get("latest_date", ""))
+    days_since_ann = None
+    try:
+        days_since_ann = (datetime.now() - datetime.strptime(latest_date[:8], "%Y%m%d")).days
+    except Exception:
+        pass
+
+    return {
+        "ts_code": ts_code,
+        "name": name,
+        "stage": stage,
+        "stage_label": stage_label,
+        "next_stage_label": lifecycle.get("next_stage_label") or "终局/兑现期",
+        "next_check": lifecycle.get("next_check") or "",
+        "progress_percent": int(lifecycle.get("progress_percent", 0)),
+        "latest_date": latest_date,
+        "days_since_ann": days_since_ann,
+        "latest_title": str(opp.get("latest_title", "")),
+        "url": str(opp.get("url", "")),
+        "pdf_url": str(opp.get("pdf_url", "")),
+        "evidence_score": int(opp.get("score", 0)),
+        "sma_score": sma_score,
+        "action_code": action_code,
+        "action_label": action_label,
+        "target_weight": target_weight,
+        "target_rmb": target_rmb,
+        "price": px,
+        "days_to_build_100w": days_to_build,
+        "gates": checks,
+        "hard_vetoes": hard_vetoes,
+        "execution_plan": exec_plan,
+        "terms_summary": {
+            "investors": (terms.get("investor_names") or [])[:2],
+            "investor_types": (terms.get("investor_types") or [])[:2],
+            "investment_prices": (terms.get("investment_prices") or [])[:2],
+            "capital_ratio_per_10": terms.get("capital_ratio_per_10"),
+            "dilution": terms.get("original_holder_dilution"),
+        },
+        "timeline": (lifecycle.get("timeline") or [])[-6:],
+    }
+
+
+def update_paper_ledger(candidates: list[dict]) -> dict:
+    today = datetime.now().strftime("%Y-%m-%d")
+    ledger = load_json(LEDGER_PATH, {})
+    if not ledger or "initial_capital" not in ledger:
+        ledger = {
+            "inception_date": today,
+            "initial_capital": CAPITAL_RMB,
+            "cash": CAPITAL_RMB,
+            "positions": {},
+            "trade_log": [],
+            "nav_history": [],
+        }
+
+    by_code = {c["ts_code"]: c for c in candidates}
+    positions = ledger["positions"]
+    cash = float(ledger["cash"])
+    trade_log = ledger["trade_log"]
+
+    # 1. Exit positions that hit HARD_VETO or HARVEST_EXIT
+    for code in list(positions.keys()):
+        pos = positions[code]
+        cand = by_code.get(code)
+        cur_px = (cand or {}).get("price", {}).get("raw_close") or pos["last_price"]
+        pos["last_price"] = cur_px
+        if cand and cand["action_code"] in {"HARD_VETO", "HARVEST_EXIT"}:
+            proceeds = pos["shares"] * cur_px * (1 - 0.0023)
+            ret = proceeds / pos["cost_basis"] - 1.0 if pos["cost_basis"] > 0 else 0.0
+            cash += proceeds
+            trade_log.append({
+                "date": today, "ts_code": code, "name": pos["name"], "side": "SELL",
+                "price": cur_px, "amount_rmb": round(proceeds, 0),
+                "return_pct": clean_num(ret), "reason": cand["action_label"],
+            })
+            del positions[code]
+
+    # 2. Enter BUILD_CORE candidates (up to MAX_POSITIONS)
+    core_buys = [c for c in candidates if c["action_code"] == "BUILD_CORE" and c["ts_code"] not in positions]
+    for cand in core_buys:
+        if len(positions) >= MAX_POSITIONS:
+            break
+        px = cand["price"].get("raw_close")
+        if not px or px <= 0:
+            continue
+        alloc = min(CAPITAL_RMB * cand["target_weight"], cash * 0.98)
+        if alloc < 200_000:
+            break
+        exec_px = round(px * 1.0018, 3)
+        shares = alloc / exec_px
+        cash -= alloc
+        positions[cand["ts_code"]] = {
+            "ts_code": cand["ts_code"],
+            "name": cand["name"],
+            "entry_date": today,
+            "entry_stage": cand["stage_label"],
+            "entry_price": exec_px,
+            "last_price": px,
+            "shares": round(shares, 2),
+            "cost_basis": round(alloc, 2),
+        }
+        trade_log.append({
+            "date": today, "ts_code": cand["ts_code"], "name": cand["name"], "side": "BUY",
+            "price": exec_px, "amount_rmb": round(alloc, 0),
+            "return_pct": None, "reason": f"{cand['stage_label']} · 核心建仓",
+        })
+
+    # 3. Mark to market
+    pos_list = []
+    pos_value = 0.0
+    for code, pos in positions.items():
+        cand = by_code.get(code)
+        cur_px = (cand or {}).get("price", {}).get("raw_close") or pos["last_price"]
+        pos["last_price"] = cur_px
+        mv = pos["shares"] * cur_px
+        pos_value += mv
+        pnl = mv - pos["cost_basis"]
+        pos_list.append({
+            **pos,
+            "market_value": round(mv, 0),
+            "weight": clean_num(mv / max(cash + pos_value, 1.0), 4),
+            "pnl_rmb": round(pnl, 0),
+            "pnl_pct": clean_num(pnl / max(pos["cost_basis"], 1.0), 4),
+            "current_stage": (cand or {}).get("stage_label", pos["entry_stage"]),
+            "next_check": (cand or {}).get("next_check", ""),
+        })
+
+    total_equity = cash + pos_value
+    nav = round(total_equity / CAPITAL_RMB, 4)
+    nav_hist = ledger["nav_history"]
+    if nav_hist and nav_hist[-1]["date"] == today:
+        nav_hist[-1] = {"date": today, "nav": nav, "equity": round(total_equity, 0), "positions": len(pos_list)}
+    else:
+        nav_hist.append({"date": today, "nav": nav, "equity": round(total_equity, 0), "positions": len(pos_list)})
+
+    ledger["cash"] = round(cash, 2)
+    ledger["positions"] = positions
+    ledger["trade_log"] = trade_log[-100:]
+    ledger["nav_history"] = nav_hist[-365:]
+
+    try:
+        LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LEDGER_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, LEDGER_PATH)
+    except Exception:
+        pass
+
+    return {
+        "inception_date": ledger["inception_date"],
+        "as_of": today,
+        "initial_capital": CAPITAL_RMB,
+        "total_equity": round(total_equity, 0),
+        "cash": round(cash, 0),
+        "cash_weight": clean_num(cash / max(total_equity, 1.0), 4),
+        "invested_value": round(pos_value, 0),
+        "invested_weight": clean_num(pos_value / max(total_equity, 1.0), 4),
+        "nav": nav,
+        "total_return": clean_num(nav - 1.0, 4),
+        "holdings": sorted(pos_list, key=lambda x: x["market_value"], reverse=True),
+        "recent_orders": list(reversed(trade_log[-20:])),
+        "nav_history": nav_hist[-90:],
+    }
+
+
+def main() -> None:
+    intel = load_json(SITE_DATA / "intelligence.json", {"opportunities": []})
+    timing = load_json(SITE_DATA / "timing_signals.json", {"signals": []})
+    terms_payload = load_json(SITE_DATA / "restructuring_terms.json", {"companies": []})
+
+    sig_by_code = {s["ts_code"]: s for s in timing.get("signals", [])}
+    terms_by_code = {t["ts_code"]: t for t in terms_payload.get("companies", [])}
+
+    evaluated = [
+        evaluate_candidate(opp, sig_by_code.get(opp["ts_code"]), terms_by_code.get(opp["ts_code"], {}))
+        for opp in intel.get("opportunities", [])
+    ]
+
+    order_map = {"BUILD_CORE": 0, "PROBE_HALF": 1, "WATCH_CATALYST": 2, "HARVEST_EXIT": 3, "HARD_VETO": 4}
+    evaluated.sort(key=lambda x: (order_map.get(x["action_code"], 9), -x["sma_score"], -(x["price"]["adv20_rmb"] or 0)))
+
+    paper_portfolio = update_paper_ledger(evaluated)
+
+    # Summary counts
+    counts = {k: sum(1 for x in evaluated if x["action_code"] == k) for k in order_map}
+    # Forward catalyst pipeline: active non-vetoed companies sorted by recency
+    catalysts = [
+        {
+            "ts_code": x["ts_code"],
+            "name": x["name"],
+            "stage_label": x["stage_label"],
+            "next_stage_label": x["next_stage_label"],
+            "next_check": x["next_check"],
+            "latest_date": x["latest_date"],
+            "days_since_ann": x["days_since_ann"],
+            "action_code": x["action_code"],
+            "action_label": x["action_label"],
+            "raw_close": x["price"]["raw_close"],
+            "adv20_rmb": x["price"]["adv20_rmb"],
+            "url": x["url"],
+        }
+        for x in evaluated
+        if x["action_code"] in {"BUILD_CORE", "PROBE_HALF", "WATCH_CATALYST", "HARVEST_EXIT"}
+    ]
+    catalysts.sort(key=lambda x: (order_map.get(x["action_code"], 9), x["days_since_ann"] if x["days_since_ann"] is not None else 999))
+
+    payload = {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "model_version": "sma-live-tracker-v1",
+        "product_spec": {
+            "product_name": "破产重整特殊机会专户（1000万级模型组合）",
+            "target_aum_rmb": CAPITAL_RMB,
+            "max_single_weight": MAX_SINGLE_WEIGHT,
+            "max_positions": MAX_POSITIONS,
+            "price_band_rmb": [MIN_RAW_PRICE, IDEAL_MAX_RAW_PRICE],
+            "hard_price_stop_rmb": HARD_RAW_PRICE_STOP,
+            "min_adv20_rmb": MIN_ADV20_RMB,
+            "max_participation_rate": MAX_PARTICIPATION,
+        },
+        "summary": {
+            "total_tracked": len(evaluated),
+            **counts,
+        },
+        "paper_portfolio": paper_portfolio,
+        "trade_blotter": [x for x in evaluated if x["action_code"] in {"BUILD_CORE", "PROBE_HALF", "HARVEST_EXIT", "HARD_VETO"}][:30],
+        "catalyst_pipeline": catalysts[:25],
+        "universe": evaluated,
+    }
+
+    SITE_DATA.mkdir(parents=True, exist_ok=True)
+    out_path = SITE_DATA / "sma_live_tracker.json"
+    tmp = out_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    os.replace(tmp, out_path)
+    print(json.dumps({
+        "generated_at": payload["generated_at"],
+        "summary": payload["summary"],
+        "paper_nav": paper_portfolio["nav"],
+        "paper_holdings": len(paper_portfolio["holdings"]),
+        "build_core_names": [x["name"] for x in evaluated if x["action_code"] == "BUILD_CORE"],
+        "probe_half_names": [x["name"] for x in evaluated if x["action_code"] == "PROBE_HALF"][:8],
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

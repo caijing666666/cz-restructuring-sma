@@ -1,0 +1,23 @@
+# Secrets & environment files
+*.env
+.env*
+pipeline.env
+learning.env
+mailer.env
+agent.env
+
+# Python / caches
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+*.egg-info/
+
+# Local backups & raw data caches
+legacy_backup/
+outputs/
+cache/
+*.db
+*.sqlite3
+*.parquet
+.DS_Store
