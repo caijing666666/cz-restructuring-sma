@@ -11,6 +11,7 @@
     stageBt: null,
     aiBrief: null,
     activeStrategy: "sma_bond_plus",
+    activePool: "investable",
     blotterFilter: "ALL",
     searchQuery: "",
     stageFilter: "ALL",
@@ -55,6 +56,63 @@
       document.getElementById("kpiLiveSub").textContent = `模型净值 ${(pp.nav ?? 1).toFixed(4)} · 硬否决排雷 ${s.HARD_VETO || 0} 家`;
       document.getElementById("updatedAt").textContent = `数据更新于 ${live.generated_at}`;
     }
+  }
+
+  function renderTwoPools() {
+    const tp = state.live?.two_pools;
+    if (!tp) return;
+    const counts = tp.counts || {};
+    document.getElementById("poolInvCount").textContent = counts.investable ?? 0;
+    document.getElementById("poolWatchCount").textContent = counts.watch ?? 0;
+    document.getElementById("poolEvictCount").textContent = counts.evicted ?? 0;
+
+    const meta = {
+      investable: {
+        title: "投资池（Investable Pool）：通过全部 6 道专户门槛（含防僵尸180天活跃校验），组合严格仅从此池出票",
+        desc: "单票上限 10%（100万），优先从核心10%档位按评分与流动性择优建仓",
+        rows: tp.investable_pool || [],
+      },
+      watch: {
+        title: "观察池（Watch Pool）：具备重整苗头但暂未同时满足估值、流动性或阶段门槛，每日跟踪晋级机会",
+        desc: "一旦股价回调入 ¥1.30–¥3.80 安全带或流动性/阶段达标，自动晋级投资池",
+        rows: tp.watch_pool || [],
+      },
+      evicted: {
+        title: "撤出 / 清退池（Evicted & Hard Veto）：失去二级赔率、超180天僵尸重整或触发硬否决，强制撤出投资池",
+        desc: "包含事件兑现撤出（表决/获批/转增/摘帽）、僵尸重整撤出（>180天）与硬否决清退",
+        rows: tp.evicted_pool || [],
+      },
+    }[state.activePool];
+
+    document.getElementById("poolPanelTitle").textContent = meta.title;
+    document.getElementById("poolPanelDesc").textContent = meta.desc;
+    const tbody = document.querySelector("#poolTable tbody");
+    tbody.innerHTML = meta.rows.map(item => {
+      let badgeHtml = "";
+      if (state.activePool === "investable") {
+        badgeHtml = item.in_portfolio
+          ? `<span class="tag tag-green">✅ 持仓中 · ${esc(item.tier)}</span>`
+          : `<span class="tag tag-blue">候补 · ${esc(item.tier)}</span>`;
+      } else if (state.activePool === "watch") {
+        badgeHtml = `<span class="tag tag-slate">观察跟踪</span>`;
+      } else {
+        const cls = item.action_code === "HARD_VETO" ? "tag-red" : "tag-amber";
+        badgeHtml = `<span class="tag ${cls}">${esc(item.action_label || "强制撤出")}</span>`;
+      }
+      return `
+        <tr class="clickable" data-code="${esc(item.ts_code)}">
+          <td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.ts_code)}</small></td>
+          <td>${badgeHtml}</td>
+          <td>${esc(item.stage_label)}</td>
+          <td class="num">${item.raw_close ? "¥" + Number(item.raw_close).toFixed(2) : "--"}</td>
+          <td class="num">${rmbW(item.adv20_rmb)}</td>
+          <td class="num ${numCls(item.ret20)}">${item.ret20 !== undefined ? pct(item.ret20, 1) : "--"}</td>
+          <td><a href="${esc(item.url)}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()">${esc(item.latest_date)}</a><br><small class="muted">${item.days_since_ann !== null && item.days_since_ann !== undefined ? item.days_since_ann + "天前" : ""}</small></td>
+          <td><small>${esc(item.pool_reason)}</small></td>
+        </tr>
+      `;
+    }).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px">当前池为空</td></tr>`;
+    tbody.querySelectorAll("tr.clickable").forEach(tr => tr.addEventListener("click", () => openModal(tr.dataset.code)));
   }
 
   function renderFiveYearPlaybook() {
@@ -718,6 +776,14 @@
   }
 
   function bindEvents() {
+    document.querySelectorAll("#poolTabs .tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#poolTabs .tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.activePool = btn.dataset.pool;
+        renderTwoPools();
+      });
+    });
     document.querySelectorAll("#strategyTabs .tab-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#strategyTabs .tab-btn").forEach(b => b.classList.remove("active"));
@@ -768,6 +834,7 @@
     state.stageBt = stageBt;
     state.aiBrief = aiBrief;
     renderHero();
+    renderTwoPools();
     renderFiveYearPlaybook();
     renderBacktestCharts();
     renderStageEventStudy();

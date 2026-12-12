@@ -30,6 +30,7 @@ CAUTION_MAX_RAW_PRICE = 4.00
 HARD_RAW_PRICE_STOP = 1.15
 MIN_ADV20_RMB = 15_000_000.0
 MAX_PARTICIPATION = 0.15
+MAX_STALE_ANN_DAYS = 180  # 超过180天无新重整公告视为僵尸重整，强制撤出投资池
 
 
 def clean_num(val, digits: int = 4):
@@ -192,11 +193,28 @@ def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
         "detail": f"20日涨幅 {ret20*100:+.1f}% · 60日分位 {pos60*100:.0f}%" if (ret20 is not None and pos60 is not None) else "等待完整波动区间统计",
     })
 
+    # Days since latest announcement (check stale/zombie restructuring)
+    latest_date = str(opp.get("latest_date", ""))
+    days_since_ann = None
+    try:
+        days_since_ann = (datetime.now() - datetime.strptime(latest_date[:8], "%Y%m%d")).days
+    except Exception:
+        pass
+
+    is_stale_zombie = days_since_ann is not None and days_since_ann > MAX_STALE_ANN_DAYS
+    checks.append({
+        "gate": "公告活跃度(防僵尸)",
+        "passed": not is_stale_zombie,
+        "detail": f"距最新公告 {days_since_ann} 天（{'超180天无进展，强制撤出投资池' if is_stale_zombie else '180天内活跃'}）" if days_since_ann is not None else "公告日期未知",
+    })
+
     # Determine Action & Target Allocation for 10M Pure-Secondary SMA
     if hard_vetoes:
         action_code, action_label, target_weight = "HARD_VETO", "硬否决 · 严禁买入/清仓", 0.0
     elif in_exit_stage:
         action_code, action_label, target_weight = "HARVEST_EXIT", "兑现期 · 逢高止盈退出", 0.0
+    elif is_stale_zombie:
+        action_code, action_label, target_weight = "WATCH_CATALYST", "超期撤出 · >180天无新公告", 0.0
     elif in_core_stage and val_ok and liq_ok and not overheated and (is_deep_discount or is_panic_pullback):
         action_code, action_label, target_weight = "BUILD_CORE", "核心建仓 · 目标 10% (100万)", 0.10
     elif in_core_stage and val_ok and liq_ok and not overheated:
@@ -236,13 +254,21 @@ def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
     else:
         exec_plan = lifecycle.get("next_check") or "继续跟踪重整投资人遴选与法院受理进展，等待价格与阶段同时达标。"
 
-    # Days since latest announcement
-    latest_date = str(opp.get("latest_date", ""))
-    days_since_ann = None
-    try:
-        days_since_ann = (datetime.now() - datetime.strptime(latest_date[:8], "%Y%m%d")).days
-    except Exception:
-        pass
+    # Pool classification for Two-Pool Institutional Architecture
+    if action_code in {"BUILD_CORE", "PROBE_HALF"}:
+        pool_type = "INVESTABLE"
+        pool_reason = "通过全部6道准入门槛，具备专户建仓资格"
+    elif action_code in {"HARVEST_EXIT", "HARD_VETO"} or is_stale_zombie:
+        pool_type = "EVICTED"
+        pool_reason = (
+            f"硬否决清退：{'；'.join(hard_vetoes)}" if action_code == "HARD_VETO"
+            else f"事件兑现撤出：已进入{stage_label}，二级赔率消失" if action_code == "HARVEST_EXIT"
+            else f"僵尸重整撤出：距最新公告已 {days_since_ann} 天(>180天)"
+        )
+    else:
+        pool_type = "WATCH"
+        failed_gates = [g["gate"] for g in checks if not g["passed"]]
+        pool_reason = f"待满足：{'、'.join(failed_gates)}" if failed_gates else "持续跟踪公告与传闻进展"
 
     return {
         "ts_code": ts_code,
@@ -261,6 +287,8 @@ def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
         "sma_score": sma_score,
         "action_code": action_code,
         "action_label": action_label,
+        "pool_type": pool_type,
+        "pool_reason": pool_reason,
         "target_weight": target_weight,
         "target_rmb": target_rmb,
         "price": px,
@@ -297,20 +325,20 @@ def update_paper_ledger(candidates: list[dict]) -> dict:
     cash = float(ledger["cash"])
     trade_log = ledger["trade_log"]
 
-    # 1. Exit positions that hit HARD_VETO or HARVEST_EXIT
+    # 1. Exit positions that hit HARD_VETO, HARVEST_EXIT, or evicted from Investable Pool
     for code in list(positions.keys()):
         pos = positions[code]
         cand = by_code.get(code)
         cur_px = (cand or {}).get("price", {}).get("raw_close") or pos["last_price"]
         pos["last_price"] = cur_px
-        if cand and cand["action_code"] in {"HARD_VETO", "HARVEST_EXIT"}:
+        if cand and (cand["action_code"] in {"HARD_VETO", "HARVEST_EXIT"} or cand.get("pool_type") == "EVICTED"):
             proceeds = pos["shares"] * cur_px * (1 - 0.0023)
             ret = proceeds / pos["cost_basis"] - 1.0 if pos["cost_basis"] > 0 else 0.0
             cash += proceeds
             trade_log.append({
                 "date": today, "ts_code": code, "name": pos["name"], "side": "SELL",
                 "price": cur_px, "amount_rmb": round(proceeds, 0),
-                "return_pct": clean_num(ret), "reason": cand["action_label"],
+                "return_pct": clean_num(ret), "reason": cand.get("pool_reason") or cand["action_label"],
             })
             del positions[code]
 
@@ -444,9 +472,50 @@ def main() -> None:
     ]
     catalysts.sort(key=lambda x: (order_map.get(x["action_code"], 9), x["days_since_ann"] if x["days_since_ann"] is not None else 999))
 
+    held_codes = {h["ts_code"] for h in paper_portfolio.get("holdings", [])}
+    two_pools = {
+        "counts": {
+            "investable": sum(1 for x in evaluated if x["pool_type"] == "INVESTABLE"),
+            "watch": sum(1 for x in evaluated if x["pool_type"] == "WATCH"),
+            "evicted": sum(1 for x in evaluated if x["pool_type"] == "EVICTED"),
+        },
+        "investable_pool": [
+            {
+                "ts_code": x["ts_code"], "name": x["name"], "stage_label": x["stage_label"],
+                "tier": "核心 10%" if x["action_code"] == "BUILD_CORE" else "试探 5%",
+                "action_code": x["action_code"], "in_portfolio": x["ts_code"] in held_codes,
+                "raw_close": x["price"]["raw_close"], "adv20_rmb": x["price"]["adv20_rmb"],
+                "ret20": x["price"]["ret20"], "sma_score": x["sma_score"],
+                "latest_date": x["latest_date"], "days_since_ann": x["days_since_ann"],
+                "pool_reason": x["pool_reason"], "url": x["url"],
+            }
+            for x in evaluated if x["pool_type"] == "INVESTABLE"
+        ],
+        "watch_pool": [
+            {
+                "ts_code": x["ts_code"], "name": x["name"], "stage_label": x["stage_label"],
+                "raw_close": x["price"]["raw_close"], "adv20_rmb": x["price"]["adv20_rmb"],
+                "ret20": x["price"]["ret20"], "sma_score": x["sma_score"],
+                "latest_date": x["latest_date"], "days_since_ann": x["days_since_ann"],
+                "pool_reason": x["pool_reason"], "url": x["url"],
+            }
+            for x in evaluated if x["pool_type"] == "WATCH"
+        ],
+        "evicted_pool": [
+            {
+                "ts_code": x["ts_code"], "name": x["name"], "stage_label": x["stage_label"],
+                "action_code": x["action_code"], "action_label": x["action_label"],
+                "raw_close": x["price"]["raw_close"], "adv20_rmb": x["price"]["adv20_rmb"],
+                "latest_date": x["latest_date"], "days_since_ann": x["days_since_ann"],
+                "pool_reason": x["pool_reason"], "url": x["url"],
+            }
+            for x in evaluated if x["pool_type"] == "EVICTED"
+        ],
+    }
+
     payload = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "model_version": "sma-live-tracker-v1",
+        "model_version": "sma-live-tracker-v2-two-pools",
         "product_spec": {
             "product_name": "破产重整特殊机会专户（1000万级模型组合）",
             "target_aum_rmb": CAPITAL_RMB,
@@ -456,11 +525,13 @@ def main() -> None:
             "hard_price_stop_rmb": HARD_RAW_PRICE_STOP,
             "min_adv20_rmb": MIN_ADV20_RMB,
             "max_participation_rate": MAX_PARTICIPATION,
+            "max_stale_ann_days": MAX_STALE_ANN_DAYS,
         },
         "summary": {
             "total_tracked": len(evaluated),
             **counts,
         },
+        "two_pools": two_pools,
         "paper_portfolio": paper_portfolio,
         "trade_blotter": [x for x in evaluated if x["action_code"] in {"BUILD_CORE", "PROBE_HALF", "HARVEST_EXIT", "HARD_VETO"}][:30],
         "catalyst_pipeline": catalysts[:25],

@@ -6,7 +6,7 @@
   <meta name="description" content="A股破产重整特殊机会专户投研与交易平台 · 1000万+公募专户级组合回测、容量压力测试、未来催化跟踪与实盘指令系统">
   <title>重整专户投研交易平台 · cz.becoming.fund</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/styles.css?v=20261212e">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261212f">
 </head>
 <body>
   <header class="topbar">
@@ -20,11 +20,11 @@
       </div>
       <nav class="main-nav" aria-label="主导航">
         <a href="#overview" class="nav-link active">专户总览</a>
+        <a href="#pools" class="nav-link">双股票池</a>
         <a href="#playbook" class="nav-link">5年规律</a>
         <a href="#backtest" class="nav-link">收益与回测</a>
         <a href="#live" class="nav-link">净值与实盘</a>
         <a href="#whitebox" class="nav-link">白盒与监管</a>
-        <a href="#universe" class="nav-link">全池尽调</a>
       </nav>
       <div class="status-pill" id="headerStatus">
         <span class="pulse-dot"></span>
@@ -93,6 +93,45 @@
         <div class="insight-item">
           <span class="tag tag-blue">1000万+ 专户结构</span>
           <p><strong>固收打底 + 重整事件增强</strong>：因严格排雷后日均权益仓位约 21%，将约 79% 闲置资金配置高等级短久期信用债/逆回购，可兼顾机构级低回撤、高容量与稳健复利。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1.2 TWO-POOL INSTITUTIONAL ARCHITECTURE: INVESTABLE / WATCH / EVICTED -->
+    <section id="pools" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">TWO-POOL INSTITUTIONAL GOVERNANCE · PURE SECONDARY</span>
+          <h2>二级重整双股票池（观察池 → 投资池 → 1000万专户组合）</h2>
+        </div>
+        <div class="tab-group" id="poolTabs" role="tablist">
+          <button type="button" class="tab-btn active" data-pool="investable">投资池 (<span id="poolInvCount">--</span>)</button>
+          <button type="button" class="tab-btn" data-pool="watch">观察池 (<span id="poolWatchCount">--</span>)</button>
+          <button type="button" class="tab-btn" data-pool="evicted">撤出/清退池 (<span id="poolEvictCount">--</span>)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3 id="poolPanelTitle">投资池（Investable Pool）：通过全部 6 道专户门槛，组合严格仅从此池出票</h3>
+          <span class="muted" id="poolPanelDesc">点击任意标的查看五道门槛拆解与巨潮公告原文</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="poolTable">
+            <thead>
+              <tr>
+                <th>标的</th>
+                <th>池状态 / 档位</th>
+                <th>当前阶段</th>
+                <th class="num">最新价</th>
+                <th class="num">近20日均额</th>
+                <th class="num">20日涨跌</th>
+                <th>最新公告 / 活跃度</th>
+                <th>准入 / 观察 / 撤出原因</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -603,7 +642,7 @@
     <div id="modalBody" class="modal-body"></div>
   </dialog>
 
-  <script src="./assets/charts.js?v=20261212e"></script>
-  <script src="./assets/app.js?v=20261212e"></script>
+  <script src="./assets/charts.js?v=20261212f"></script>
+  <script src="./assets/app.js?v=20261212f"></script>
 </body>
 </html>
