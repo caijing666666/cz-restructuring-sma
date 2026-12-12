@@ -357,7 +357,6 @@ def update_paper_ledger(candidates: list[dict]) -> dict:
         pos_list.append({
             **pos,
             "market_value": round(mv, 0),
-            "weight": clean_num(mv / max(cash + pos_value, 1.0), 4),
             "pnl_rmb": round(pnl, 0),
             "pnl_pct": clean_num(pnl / max(pos["cost_basis"], 1.0), 4),
             "current_stage": (cand or {}).get("stage_label", pos["entry_stage"]),
@@ -365,6 +364,8 @@ def update_paper_ledger(candidates: list[dict]) -> dict:
         })
 
     total_equity = cash + pos_value
+    for item in pos_list:
+        item["weight"] = clean_num(item["market_value"] / max(total_equity, 1.0), 4)
     nav = round(total_equity / CAPITAL_RMB, 4)
     nav_hist = ledger["nav_history"]
     if nav_hist and nav_hist[-1]["date"] == today:
