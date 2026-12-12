@@ -6,7 +6,7 @@
   <meta name="description" content="A股破产重整特殊机会专户投研与交易平台 · 1000万+公募专户级组合回测、容量压力测试、未来催化跟踪与实盘指令系统">
   <title>重整专户投研交易平台 · cz.becoming.fund</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./assets/styles.css?v=20261212d">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261212e">
 </head>
 <body>
   <header class="topbar">
@@ -20,10 +20,10 @@
       </div>
       <nav class="main-nav" aria-label="主导航">
         <a href="#overview" class="nav-link active">专户总览</a>
-        <a href="#playbook" class="nav-link">5年规律与避坑</a>
-        <a href="#backtest" class="nav-link">组合回测</a>
-        <a href="#live" class="nav-link">实盘指令</a>
-        <a href="#catalysts" class="nav-link">催化日历</a>
+        <a href="#playbook" class="nav-link">5年规律</a>
+        <a href="#backtest" class="nav-link">收益与回测</a>
+        <a href="#live" class="nav-link">净值与实盘</a>
+        <a href="#whitebox" class="nav-link">白盒与监管</a>
         <a href="#universe" class="nav-link">全池尽调</a>
       </nav>
       <div class="status-pill" id="headerStatus">
@@ -390,6 +390,43 @@
         </div>
       </div>
 
+      <!-- Paper Portfolio NAV Curve & Order Audit -->
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>1000万模型专户实盘净值曲线 &amp; 核算口径</h3>
+            <span class="muted">NAV = (现金及短债 + ∑持仓市值) / 10,000,000 份</span>
+          </div>
+          <div id="paperNavChartWrap" class="svg-chart-wrap small"></div>
+          <p class="muted" style="margin:8px 0 0;font-size:12px">
+            每日随早/午/晚管线自动按最新前复权收盘价盯市结算，扣减双边万三佣金、卖出万五印花税与 15bps+动态滑点，历史净值不可篡改。
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>实盘调仓与成交审计流水（Recent Orders）</h3>
+            <span class="muted">全量留痕 · 供 s9 与投委会核验</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact" id="recentOrdersTable">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>方向</th>
+                  <th>标的</th>
+                  <th class="num">成交价</th>
+                  <th class="num">成交额</th>
+                  <th class="num">收益率</th>
+                  <th>触发原因</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <!-- Actionable Trade Blotter -->
       <div class="card">
         <div class="card-head">
@@ -397,6 +434,83 @@
           <span class="muted" id="blotterCount">--</span>
         </div>
         <div id="blotterList" class="blotter-grid"></div>
+      </div>
+    </section>
+
+    <!-- 3.5 COMPLIANCE SUPERVISION & WHITE-BOX STRATEGY SPEC -->
+    <section id="whitebox" class="panel-section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">SMA COMPLIANCE SUPERVISION &amp; FULL WHITE-BOX SPECIFICATION</span>
+          <h2>专户合规监管指标与策略白盒说明书</h2>
+        </div>
+        <span class="muted">全透明白盒规则 · 实时指标监管 · 支持 s9 自动巡检审计</span>
+      </div>
+
+      <!-- Real-time Compliance Supervision Matrix -->
+      <div class="card">
+        <div class="card-head">
+          <h3>专户风控与指标实时监管矩阵（Compliance Monitor）</h3>
+          <span class="muted" id="supervisionAsOf">正在校核全部风控红线...</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="complianceTable">
+            <thead>
+              <tr>
+                <th>监管维度</th>
+                <th>专户硬性红线 / 目标口径</th>
+                <th class="num">当前实测值</th>
+                <th>合规状态</th>
+                <th>说明与处置机制</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Full Risk & Return Metrics Audit -->
+      <div class="card">
+        <div class="card-head">
+          <h3>全维风险收益与交易成本审计指标（2018–2026 全样本）</h3>
+          <span class="muted">完整披露夏普、索提诺、卡玛、波动率、冲击成本与一字板拦截次数</span>
+        </div>
+        <div class="ledger-bar" id="fullMetricsBar" style="background:#0f172a;margin-bottom:0"></div>
+      </div>
+
+      <!-- White-Box 4-Step Strategy Specification -->
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>白盒规则一：选股漏斗与分档配仓公式</h3>
+            <span class="tag tag-blue">纯二级 · 严禁未来函数</span>
+          </div>
+          <ol style="margin:0;padding-left:18px;font-size:13px;color:#334155;line-height:1.75">
+            <li><strong>信号源（公告苗头起步）</strong>：每日自动抓取巨潮资讯上市公司自身重整公告（剔除子公司/控股股东噪声），在 <code>03 债权人申请</code>、<code>04 预重整</code>、<code>05 投资人进展</code> 首次触发观察。</li>
+            <li><strong>严格 T+1 撮合</strong>：公告当日盘后生成信号，次一交易日（T+1）开盘集合竞价撮合；一字涨停禁止买入（最多顺延 5 日观察）。</li>
+            <li><strong>估值安全带与分档权重（严守公募双十限制 ≤ 10%）</strong>：
+              <ul>
+                <li>原始股价 <code>¥1.30–¥2.50</code>（极度折价）或公告前 20 日大跌 ≥10%（恐慌错杀）→ 目标单票 <strong>10%（100万）</strong>；</li>
+                <li>原始股价 <code>¥2.50–¥3.80</code> 合理折价：回调态给 <strong>7%（70万）</strong>，常态给 <strong>5%（50万）</strong>；</li>
+                <li><code>&lt; ¥1.30</code>（近 5 年退市率 71%）或 <code>&gt; ¥3.80</code>（高价转增摊薄坑）→ <strong>0% 严禁建仓</strong>。</li>
+              </ul>
+            </li>
+            <li><strong>流动性硬门槛</strong>：近 20 日日均成交额 <code>ADV20 ≥ 1,500 万元</code>，单日单票成交额不超过当日市场总成交额的 <code>15%</code>。</li>
+          </ol>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>白盒规则二：退出止盈、硬否决与净值核算</h3>
+            <span class="tag tag-amber">零幸存者偏差 · 全成本核算</span>
+          </div>
+          <ol style="margin:0;padding-left:18px;font-size:13px;color:#334155;line-height:1.75">
+            <li><strong>事件兑现退出</strong>：标的进入 <code>07 债权人表决</code> / <code>08 重整计划获批</code> / <code>09 转增执行</code> 后次日开盘兑现，彻底规避除权摊薄与摘帽见光死回撤。</li>
+            <li><strong>止盈与灾难性风控</strong>：单票浮盈达 <code>+35%</code> 启动 <code>12%</code> 移动止盈；固定止盈 <code>+80%</code>；硬止损 <code>-28%</code>；最大持有 <code>80</code> 个交易日；组合回撤超 <code>15%</code> 自动半仓降风险保护。</li>
+            <li><strong>一票否决清仓线</strong>：原始股价跌破 <code>¥1.15</code>（面值退市红线）或出现 <code>99_程序失败/不予受理/破产清算/终止上市</code> 公告，次日立即挂单清仓；若遇一字跌停卖不出，订单顺延至首个开板日成交（绝不虚构跌停成交）。</li>
+            <li><strong>单位净值与交易成本公式</strong>：<code>NAV_t = (现金与短债底仓_t + ∑持仓市值_t) / 10,000,000</code>；计入双边万三佣金、卖出万五印花税、<code>15bps + 1.5%×参与率</code> 滑点冲击；退市未平仓按末日收盘价额外折价 <code>10%</code> 强制清算。</li>
+          </ol>
+        </div>
       </div>
     </section>
 
@@ -489,7 +603,7 @@
     <div id="modalBody" class="modal-body"></div>
   </dialog>
 
-  <script src="./assets/charts.js?v=20261212d"></script>
-  <script src="./assets/app.js?v=20261212d"></script>
+  <script src="./assets/charts.js?v=20261212e"></script>
+  <script src="./assets/app.js?v=20261212e"></script>
 </body>
 </html>

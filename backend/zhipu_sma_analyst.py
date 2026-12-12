@@ -203,10 +203,60 @@ def main() -> None:
     tmp = out_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     os.replace(tmp, out_path)
+
+    # Emit unified machine-readable supervision snapshot for s9 Grok bot
+    pp = live.get("paper_portfolio") or {}
+    bt = load_json(SITE_DATA / "sma_backtest.json", {})
+    core_m = (bt.get("strategies") or {}).get("sma_core", {}).get("metrics") or {}
+    bond_m = (bt.get("strategies") or {}).get("sma_bond_plus", {}).get("metrics") or {}
+    s9_payload = {
+        "site": "https://cz.becoming.fund/",
+        "repo": "https://github.com/caijing666666/cz-restructuring-sma",
+        "supervisor": "s9",
+        "generated_at": payload["generated_at"],
+        "health": {
+            "pipeline_ok": bool(live.get("generated_at")),
+            "ai_status": status,
+            "ai_model": model_used,
+            "ai_error": payload["error"],
+            "stale_threshold_hours": 18,
+        },
+        "portfolio_10m": {
+            "nav": pp.get("nav"),
+            "total_return": pp.get("total_return"),
+            "total_equity_rmb": pp.get("total_equity"),
+            "invested_weight": pp.get("invested_weight"),
+            "holdings_count": len(pp.get("holdings") or []),
+            "holdings": [{"ts_code": h["ts_code"], "name": h["name"], "pnl_pct": h.get("pnl_pct"), "stage": h.get("current_stage")} for h in (pp.get("holdings") or [])],
+        },
+        "signals_summary": live.get("summary") or {},
+        "top_build_core": [{"ts_code": x["ts_code"], "name": x["name"], "stage": x["stage_label"], "price": (x.get("price") or {}).get("raw_close")} for x in universe if x["action_code"] == "BUILD_CORE"][:8],
+        "hard_veto_alerts": [{"ts_code": x["ts_code"], "name": x["name"], "vetoes": x.get("hard_vetoes") or []} for x in universe if x["action_code"] == "HARD_VETO"][:8],
+        "backtest_snapshot": {
+            "pure_secondary_cagr": core_m.get("cagr"),
+            "bond_plus_cagr": bond_m.get("cagr"),
+            "deployed_roic_annual": core_m.get("deployed_roic_annual"),
+            "sharpe": bond_m.get("sharpe"),
+            "max_drawdown": core_m.get("max_drawdown"),
+        },
+        "endpoints": {
+            "status": "https://cz.becoming.fund/data/s9_status.json",
+            "live_tracker": "https://cz.becoming.fund/data/sma_live_tracker.json",
+            "backtest": "https://cz.becoming.fund/data/sma_backtest.json",
+            "ai_brief": "https://cz.becoming.fund/data/zhipu_ai_brief.json",
+            "pipeline_health": "https://cz.becoming.fund/data/pipeline_health.json",
+        },
+    }
+    s9_path = SITE_DATA / "s9_status.json"
+    s9_tmp = s9_path.with_suffix(".json.tmp")
+    s9_tmp.write_text(json.dumps(s9_payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    os.replace(s9_tmp, s9_path)
+
     print(json.dumps({
         "status": status,
         "model": model_used,
         "reviews": len(payload.get("stock_reviews", [])),
+        "s9_status": "written",
         "error": payload["error"][:160],
     }, ensure_ascii=False, indent=2))
 
