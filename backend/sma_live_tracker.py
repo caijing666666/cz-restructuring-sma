@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 try:
     from .restructuring_domain import STAGE_LABELS, STAGE_SEQUENCE
@@ -48,7 +50,95 @@ def load_json(path: Path, default: dict) -> dict:
         return default
 
 
-def latest_price_stats(ts_code: str, timing_signal: dict | None) -> dict:
+def to_tx_symbol(ts_code: str) -> str:
+    num, mkt = ts_code.split(".")
+    return f"{mkt.lower()}{num}"
+
+
+def fetch_tencent_quotes(ts_codes: list[str]) -> dict[str, dict]:
+    quotes: dict[str, dict] = {}
+    batch_size = 40
+    for i in range(0, len(ts_codes), batch_size):
+        chunk = ts_codes[i : i + batch_size]
+        syms = [to_tx_symbol(c) for c in chunk]
+        try:
+            resp = requests.get(f"https://qt.gtimg.cn/q={','.join(syms)}", timeout=15)
+            resp.raise_for_status()
+            text = resp.content.decode("gbk", errors="replace")
+            for line in text.splitlines():
+                if '="' not in line:
+                    continue
+                fields = line.split('="', 1)[1].rstrip('";').split("~")
+                if len(fields) < 38 or not fields[2] or not fields[3]:
+                    continue
+                mkt = "SH" if line.startswith("v_sh") else "BJ" if line.startswith("v_bj") else "SZ"
+                code = f"{fields[2]}.{mkt}"
+                close_px = float(fields[3] or 0)
+                if close_px <= 0:
+                    continue
+                amt_wan = float(fields[37] or 0) if len(fields) > 37 and fields[37] else 0.0
+                quotes[code] = {
+                    "trade_date": str(fields[30])[:8] if len(fields) > 30 and fields[30] else datetime.now().strftime("%Y%m%d"),
+                    "quote_time": str(fields[30]) if len(fields) > 30 else "",
+                    "close": close_px,
+                    "open": float(fields[5] or close_px),
+                    "high": float(fields[33] or close_px),
+                    "low": float(fields[34] or close_px),
+                    "pct_chg": float(fields[32] or 0.0),
+                    "amount_rmb": amt_wan * 10000.0,
+                }
+        except Exception:
+            continue
+    return quotes
+
+
+def fetch_tencent_qfq_kline(ts_code: str, days: int = 65) -> list[dict]:
+    sym = to_tx_symbol(ts_code)
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,{days},qfq"
+    try:
+        r = requests.get(url, timeout=12)
+        r.raise_for_status()
+        payload = r.json()
+        node = (payload.get("data") or {}).get(sym) or {}
+        raw_bars = node.get("qfqday") or node.get("day") or []
+        bars = []
+        for row in raw_bars:
+            if len(row) < 6:
+                continue
+            o, c, h, l, vol_hands = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            if c <= 0:
+                continue
+            bars.append({
+                "trade_date": str(row[0]).replace("-", ""),
+                "open": o,
+                "close": c,
+                "high": h,
+                "low": l,
+                "vol": vol_hands,
+                # Approximate daily turnover in RMB from volume (in hands = 100 shares) * typical price
+                "amount_rmb": vol_hands * 100.0 * ((o + c + h + l) / 4.0),
+            })
+        return bars
+    except Exception:
+        return []
+
+
+def fetch_all_live_klines(ts_codes: list[str]) -> dict[str, list[dict]]:
+    result: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(fetch_tencent_qfq_kline, c, 65): c for c in ts_codes}
+        for fut in as_completed(futs):
+            code = futs[fut]
+            try:
+                bars = fut.result()
+                if bars:
+                    result[code] = bars
+            except Exception:
+                continue
+    return result
+
+
+def latest_price_stats(ts_code: str, timing_signal: dict | None, live_quote: dict | None = None, live_bars: list[dict] | None = None) -> dict:
     stats = {
         "trade_date": None,
         "raw_close": None,
@@ -61,7 +151,54 @@ def latest_price_stats(ts_code: str, timing_signal: dict | None) -> dict:
         "pct_chg": None,
         "price_mode": "历史日线",
     }
-    # First read local v2 price file for raw_close & adv20_rmb
+    # Primary: fresh Tencent qfq K-lines + live quote (zero Tushare rate limits!)
+    if live_bars and len(live_bars) >= 5:
+        bars = list(live_bars)
+        if live_quote and live_quote["trade_date"] >= bars[-1]["trade_date"]:
+            if live_quote["trade_date"] == bars[-1]["trade_date"]:
+                bars[-1] = {
+                    **bars[-1],
+                    "open": live_quote["open"],
+                    "high": live_quote["high"],
+                    "low": live_quote["low"],
+                    "close": live_quote["close"],
+                    "amount_rmb": live_quote["amount_rmb"] or bars[-1]["amount_rmb"],
+                }
+            else:
+                bars.append({
+                    "trade_date": live_quote["trade_date"],
+                    "open": live_quote["open"],
+                    "high": live_quote["high"],
+                    "low": live_quote["low"],
+                    "close": live_quote["close"],
+                    "amount_rmb": live_quote["amount_rmb"],
+                })
+        last = bars[-1]
+        closes = [b["close"] for b in bars]
+        highs = [b["high"] for b in bars]
+        lows = [b["low"] for b in bars]
+        amts = [b["amount_rmb"] for b in bars[-20:] if b["amount_rmb"] > 0]
+        c = closes[-1]
+        stats["trade_date"] = str(last["trade_date"])
+        stats["raw_close"] = clean_num(live_quote["close"] if live_quote else c, 3)
+        stats["qfq_close"] = clean_num(c, 3)
+        stats["pct_chg"] = clean_num(live_quote["pct_chg"], 2) if live_quote else (clean_num((c / closes[-2] - 1) * 100, 2) if len(closes) >= 2 else None)
+        stats["price_mode"] = "腾讯实时/日线"
+        if amts:
+            stats["adv20_rmb"] = clean_num(sum(amts) / len(amts), 0)
+        if len(closes) >= 21:
+            stats["ret20"] = clean_num(c / closes[-21] - 1.0, 4)
+        if len(closes) >= 20:
+            ma20 = sum(closes[-20:]) / 20.0
+            hi20 = max(highs[-20:])
+            hi60 = max(highs[-60:])
+            lo60 = min(lows[-60:])
+            stats["distance_ma20"] = clean_num(c / ma20 - 1.0, 4) if ma20 > 0 else None
+            stats["drawdown_20d"] = clean_num(c / hi20 - 1.0, 4) if hi20 > 0 else None
+            stats["position_60d"] = clean_num((c - lo60) / (hi60 - lo60), 4) if hi60 > lo60 else 0.5
+        return stats
+
+    # Fallback: read local v2 price file for raw_close & adv20_rmb
     p = PRICE_DIR_V2 / f"{ts_code}.csv"
     if p.exists():
         try:
@@ -112,14 +249,14 @@ def latest_price_stats(ts_code: str, timing_signal: dict | None) -> dict:
     return stats
 
 
-def evaluate_candidate(opp: dict, sig: dict | None, terms: dict) -> dict:
+def evaluate_candidate(opp: dict, sig: dict | None, terms: dict, live_quote: dict | None = None, live_bars: list[dict] | None = None) -> dict:
     ts_code = str(opp["ts_code"])
     name = str(opp.get("name", ts_code))
     lifecycle = opp.get("lifecycle") or {}
     stage = str(lifecycle.get("current_stage") or opp.get("stage", "other"))
     stage_label = STAGE_LABELS.get(stage, stage)
     risks = opp.get("risks") or []
-    px = latest_price_stats(ts_code, sig)
+    px = latest_price_stats(ts_code, sig, live_quote, live_bars)
 
     raw_px = px["raw_close"]
     adv20 = px["adv20_rmb"]
@@ -438,10 +575,20 @@ def main() -> None:
 
     sig_by_code = {s["ts_code"]: s for s in timing.get("signals", [])}
     terms_by_code = {t["ts_code"]: t for t in terms_payload.get("companies", [])}
+    opps = intel.get("opportunities", [])
+    all_codes = [str(o["ts_code"]) for o in opps if o.get("ts_code")]
+    live_quotes = fetch_tencent_quotes(all_codes)
+    live_klines = fetch_all_live_klines(all_codes)
 
     evaluated = [
-        evaluate_candidate(opp, sig_by_code.get(opp["ts_code"]), terms_by_code.get(opp["ts_code"], {}))
-        for opp in intel.get("opportunities", [])
+        evaluate_candidate(
+            opp,
+            sig_by_code.get(opp["ts_code"]),
+            terms_by_code.get(opp["ts_code"], {}),
+            live_quotes.get(opp["ts_code"]),
+            live_klines.get(opp["ts_code"]),
+        )
+        for opp in opps
     ]
 
     order_map = {"BUILD_CORE": 0, "PROBE_HALF": 1, "WATCH_CATALYST": 2, "HARVEST_EXIT": 3, "HARD_VETO": 4}

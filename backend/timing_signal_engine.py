@@ -67,12 +67,43 @@ def apply_qfq_rows(daily: list[dict], factors: list[dict]) -> list[dict]:
 
 
 def fetch_daily(ts_code: str, start_date: str, end_date: str) -> list[dict]:
-    daily = fetch_tushare_rows(
-        "daily", ts_code, start_date, end_date,
-        "ts_code,trade_date,open,high,low,close,pct_chg,vol,amount",
-    )
-    factors = fetch_tushare_rows("adj_factor", ts_code, start_date, end_date, "ts_code,trade_date,adj_factor")
-    return apply_qfq_rows(daily, factors)
+    number, market = ts_code.split(".")
+    sym = f"{market.lower()}{number}"
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,260,qfq"
+    response = requests.get(url, timeout=20)
+    response.raise_for_status()
+    payload = response.json()
+    node = (payload.get("data") or {}).get(sym) or {}
+    raw_bars = node.get("qfqday") or node.get("day") or []
+    if not raw_bars:
+        raise RuntimeError("tencent qfqday data is empty")
+    latest_date = str(raw_bars[-1][0]).replace("-", "")
+    adjusted = []
+    prev_close = None
+    for row in raw_bars:
+        if len(row) < 6:
+            continue
+        td = str(row[0]).replace("-", "")
+        o, c, h, l, vol_hands = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+        if c <= 0:
+            continue
+        pct = round((c / prev_close - 1.0) * 100.0, 2) if prev_close and prev_close > 0 else 0.0
+        prev_close = c
+        amt_k_cny = round(vol_hands * 100.0 * ((o + c + h + l) / 4.0) / 1000.0, 2)
+        adjusted.append({
+            "ts_code": ts_code,
+            "trade_date": td,
+            "open": round(o, 6),
+            "high": round(h, 6),
+            "low": round(l, 6),
+            "close": round(c, 6),
+            "pct_chg": pct,
+            "vol": vol_hands,
+            "amount": amt_k_cny,
+            "price_adjustment": PRICE_SCHEMA_VERSION,
+            "adjustment_base_date": latest_date,
+        })
+    return adjusted
 
 
 def fetch_realtime_quotes(ts_codes: list[str]) -> dict[str, dict]:
