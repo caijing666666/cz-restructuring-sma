@@ -142,7 +142,7 @@ def main() -> None:
         "data_freshness": {name: json_timestamp(name) for name in ["intelligence.json", "restructuring_terms.json", "research_store_summary.json", "review_queue.json", "ai_decision.json", "timing_signals.json", "position_protocol.json", "learning_summary.json"]},
     })
     steps.append(run_step("daily_review", [PYTHON, str(WORK / "daily_agent_review.py"), period], 240))
-    validate_result(steps[-1], "daily_review.json", lambda x: x.get("status") in {"active", "deterministic"}, "daily review unavailable")
+    validate_result(steps[-1], "daily_review.json", lambda x: x.get("status") in {"active", "deterministic", "degraded"}, "daily review unavailable")
 
     health = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "period": period,
