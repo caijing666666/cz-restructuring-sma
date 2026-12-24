@@ -124,6 +124,7 @@ def main() -> None:
     else:
         steps.append(run_step("minimax_research", [PYTHON, str(WORK / "minimax_portfolio_agent.py")], 240))
         validate_result(steps[-1], "ai_decision.json", lambda x: x.get("status") in {"active", "deterministic"}, "research agent unavailable")
+    steps.append(run_step("daily_price_sync", [PYTHON, str(WORK / "historical_backfill.py"), "--lookback-days", "7"], 120))
     steps.append(run_step("dynamic_timing", [PYTHON, str(WORK / "timing_signal_engine.py")], 120))
     validate_result(steps[-1], "timing_signals.json", lambda x: len(x.get("signals", [])) > 0 and len(x.get("errors", [])) <= max(2, len(x.get("signals", [])) // 10), "timing signal count/error threshold failed")
     steps.append(run_step("position_protocol", [PYTHON, str(WORK / "position_protocol.py")], 60))

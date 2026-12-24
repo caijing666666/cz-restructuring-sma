@@ -151,101 +151,71 @@ def latest_price_stats(ts_code: str, timing_signal: dict | None, live_quote: dic
         "pct_chg": None,
         "price_mode": "历史日线",
     }
-    # Primary: fresh Tencent qfq K-lines + live quote (zero Tushare rate limits!)
-    if live_bars and len(live_bars) >= 5:
-        bars = list(live_bars)
-        if live_quote and live_quote["trade_date"] >= bars[-1]["trade_date"]:
-            if live_quote["trade_date"] == bars[-1]["trade_date"]:
-                bars[-1] = {
-                    **bars[-1],
-                    "open": live_quote["open"],
-                    "high": live_quote["high"],
-                    "low": live_quote["low"],
-                    "close": live_quote["close"],
-                    "amount_rmb": live_quote["amount_rmb"] or bars[-1]["amount_rmb"],
-                }
-            else:
-                bars.append({
-                    "trade_date": live_quote["trade_date"],
-                    "open": live_quote["open"],
-                    "high": live_quote["high"],
-                    "low": live_quote["low"],
-                    "close": live_quote["close"],
-                    "amount_rmb": live_quote["amount_rmb"],
-                })
-        last = bars[-1]
-        closes = [b["close"] for b in bars]
-        highs = [b["high"] for b in bars]
-        lows = [b["low"] for b in bars]
-        amts = [b["amount_rmb"] for b in bars[-20:] if b["amount_rmb"] > 0]
-        c = closes[-1]
-        stats["trade_date"] = str(last["trade_date"])
-        stats["raw_close"] = clean_num(live_quote["close"] if live_quote else c, 3)
-        stats["qfq_close"] = clean_num(c, 3)
-        stats["pct_chg"] = clean_num(live_quote["pct_chg"], 2) if live_quote else (clean_num((c / closes[-2] - 1) * 100, 2) if len(closes) >= 2 else None)
-        stats["price_mode"] = "腾讯实时/日线"
-        if amts:
-            stats["adv20_rmb"] = clean_num(sum(amts) / len(amts), 0)
-        if len(closes) >= 21:
-            stats["ret20"] = clean_num(c / closes[-21] - 1.0, 4)
-        if len(closes) >= 20:
-            ma20 = sum(closes[-20:]) / 20.0
-            hi20 = max(highs[-20:])
-            hi60 = max(highs[-60:])
-            lo60 = min(lows[-60:])
-            stats["distance_ma20"] = clean_num(c / ma20 - 1.0, 4) if ma20 > 0 else None
-            stats["drawdown_20d"] = clean_num(c / hi20 - 1.0, 4) if hi20 > 0 else None
-            stats["position_60d"] = clean_num((c - lo60) / (hi60 - lo60), 4) if hi60 > lo60 else 0.5
-        return stats
-
-    # Fallback: read local v2 price file for raw_close & adv20_rmb
+    # Primary: local exact-qfq OHLCV CSV (updated every run via 1-call/day bulk Tushare daily) + live Tencent quote overlay
     p = PRICE_DIR_V2 / f"{ts_code}.csv"
     if p.exists():
         try:
-            df = pd.read_csv(p, dtype={"trade_date": str}).tail(65)
+            df = pd.read_csv(p, dtype={"trade_date": str}).sort_values("trade_date").tail(65)
             if not df.empty:
                 last = df.iloc[-1]
-                stats["trade_date"] = str(last["trade_date"])
-                stats["raw_close"] = clean_num(float(last["raw_close"]) if "raw_close" in df.columns and pd.notna(last.get("raw_close")) else float(last["close"]), 3)
-                stats["qfq_close"] = clean_num(float(last["close"]), 3)
-                stats["pct_chg"] = clean_num(float(last.get("pct_chg", 0.0)), 2)
-                if "amount" in df.columns:
-                    amts = pd.to_numeric(df["amount"].tail(20), errors="coerce").dropna() * 1000.0
-                    if not amts.empty:
-                        stats["adv20_rmb"] = clean_num(float(amts.mean()), 0)
-                closes = pd.to_numeric(df["close"], errors="coerce").dropna()
+                td = str(last["trade_date"])
+                raw_c = float(last["raw_close"]) if "raw_close" in df.columns and pd.notna(last.get("raw_close")) else float(last["close"])
+                qfq_c = float(last["close"])
+                pct_v = float(last.get("pct_chg", 0.0)) if pd.notna(last.get("pct_chg")) else 0.0
+                closes = pd.to_numeric(df["close"], errors="coerce").dropna().tolist()
+                highs = pd.to_numeric(df["high"], errors="coerce").dropna().tolist()
+                lows = pd.to_numeric(df["low"], errors="coerce").dropna().tolist()
+                amts = (pd.to_numeric(df["amount"].tail(20), errors="coerce").dropna() * 1000.0).tolist() if "amount" in df.columns else []
+
+                # Overlay fresher live Tencent quote (qt.gtimg.cn) if >= last CSV date
+                if live_quote and live_quote["trade_date"] >= td:
+                    raw_c = live_quote["close"]
+                    qfq_c = live_quote["close"]
+                    pct_v = live_quote["pct_chg"]
+                    stats["price_mode"] = "实时/收盘"
+                    if live_quote["trade_date"] == td and closes:
+                        closes[-1] = qfq_c
+                        highs[-1] = max(highs[-1], live_quote["high"])
+                        lows[-1] = min(lows[-1], live_quote["low"])
+                        if live_quote["amount_rmb"] > 0 and amts:
+                            amts[-1] = live_quote["amount_rmb"]
+                    else:
+                        td = live_quote["trade_date"]
+                        closes.append(qfq_c)
+                        highs.append(live_quote["high"])
+                        lows.append(live_quote["low"])
+                        if live_quote["amount_rmb"] > 0:
+                            amts.append(live_quote["amount_rmb"])
+
+                stats["trade_date"] = td
+                stats["raw_close"] = clean_num(raw_c, 3)
+                stats["qfq_close"] = clean_num(qfq_c, 3)
+                stats["pct_chg"] = clean_num(pct_v, 2)
+                if amts:
+                    stats["adv20_rmb"] = clean_num(sum(amts[-20:]) / len(amts[-20:]), 0)
                 if len(closes) >= 21:
-                    stats["ret20"] = clean_num(float(closes.iloc[-1] / closes.iloc[-21] - 1.0), 4)
+                    stats["ret20"] = clean_num(closes[-1] / closes[-21] - 1.0, 4)
                 if len(closes) >= 20:
-                    ma20 = float(closes.tail(20).mean())
-                    hi20 = float(pd.to_numeric(df["high"].tail(20), errors="coerce").max())
-                    hi60 = float(pd.to_numeric(df["high"].tail(60), errors="coerce").max())
-                    lo60 = float(pd.to_numeric(df["low"].tail(60), errors="coerce").min())
-                    c = float(closes.iloc[-1])
+                    ma20 = sum(closes[-20:]) / 20.0
+                    hi20 = max(highs[-20:])
+                    hi60 = max(highs[-60:])
+                    lo60 = min(lows[-60:])
+                    c = closes[-1]
                     stats["distance_ma20"] = clean_num(c / ma20 - 1.0, 4) if ma20 > 0 else None
                     stats["drawdown_20d"] = clean_num(c / hi20 - 1.0, 4) if hi20 > 0 else None
                     stats["position_60d"] = clean_num((c - lo60) / (hi60 - lo60), 4) if hi60 > lo60 else 0.5
+                return stats
         except Exception:
             pass
 
-    # Overlay fresher timing_signal metrics if available
-    if timing_signal:
-        m = timing_signal.get("metrics") or {}
-        if m.get("trade_date") and (not stats["trade_date"] or str(m["trade_date"]) >= str(stats["trade_date"])):
-            stats["trade_date"] = str(m["trade_date"])
-            stats["price_mode"] = str(m.get("price_mode") or "实时/日线")
-            if m.get("close") is not None:
-                stats["qfq_close"] = clean_num(m["close"], 3)
-                if stats["raw_close"] is None:
-                    stats["raw_close"] = stats["qfq_close"]
-            if m.get("avg_amount_20d_k_cny") is not None:
-                stats["adv20_rmb"] = clean_num(float(m["avg_amount_20d_k_cny"]) * 1000.0, 0)
-            if m.get("position_60d") is not None:
-                stats["position_60d"] = clean_num(m["position_60d"], 4)
-            if m.get("drawdown_20d") is not None:
-                stats["drawdown_20d"] = clean_num(m["drawdown_20d"], 4)
-            if m.get("distance_ma20") is not None:
-                stats["distance_ma20"] = clean_num(m["distance_ma20"], 4)
+    # Fallback if stock has no CSV yet: use live Tencent quote directly
+    if live_quote:
+        stats["trade_date"] = live_quote["trade_date"]
+        stats["raw_close"] = clean_num(live_quote["close"], 3)
+        stats["qfq_close"] = clean_num(live_quote["close"], 3)
+        stats["pct_chg"] = clean_num(live_quote["pct_chg"], 2)
+        stats["adv20_rmb"] = clean_num(live_quote["amount_rmb"], 0) if live_quote["amount_rmb"] > 0 else None
+        stats["price_mode"] = "腾讯实时"
     return stats
 
 
@@ -578,7 +548,7 @@ def main() -> None:
     opps = intel.get("opportunities", [])
     all_codes = [str(o["ts_code"]) for o in opps if o.get("ts_code")]
     live_quotes = fetch_tencent_quotes(all_codes)
-    live_klines = fetch_all_live_klines(all_codes)
+    live_klines = {}
 
     evaluated = [
         evaluate_candidate(
